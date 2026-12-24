@@ -18,9 +18,6 @@
   <img alt="Tauri" src="https://img.shields.io/badge/Tauri-v2-24c8db?style=flat-square" />
   <img alt="Frontend" src="https://img.shields.io/badge/frontend-React%20%2B%20TypeScript-61dafb?style=flat-square" />
   <img alt="Database" src="https://img.shields.io/badge/storage-SQLite-94a3b8?style=flat-square" />
-  <a href="https://github.com/956zs/v0-vrc-asset-manager">
-    <img alt="UI reference" src="https://img.shields.io/badge/UI%20reference-v0--vrc--asset--manager-8b5cf6?style=flat-square" />
-  </a>
 </p>
 
 <p align="center">
@@ -33,8 +30,6 @@
   <a href="#quick-start">快速開始</a>
   ·
   <a href="#privacy">隱私與資料</a>
-  ·
-  <a href="#ui-reference">UI 參考</a>
   ·
   <a href="#release">發佈流程</a>
 </p>
@@ -53,37 +48,41 @@ VRC Asset Manager 是一個 Windows 桌面應用程式，用來整理 VRChat 創
 
 ## <a id="screenshots"></a>畫面導覽
 
+<img src="docs/image/asset.webp" alt="一個素材佔滿視窗：圖片、名稱、店家、能用的配件與連結" />
+
+開啟程式就看到素材本身。`←` `→` 換下一個，`Esc` 看全部。
+
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/image/image1.png" alt="素材庫、右側詳情與右鍵選單" />
+      <img src="docs/image/library.webp" alt="整個素材庫的圖片牆" />
       <br />
-      <strong>素材庫與詳情面板</strong>
+      <strong>全部素材</strong>
       <br />
-      以模型與標籤篩選素材，檢視本機路徑、Booth 連結、相關連結，並使用素材專用右鍵選單。
+      依模型、標籤、店家與缺少的資料篩選，右鍵可以編輯、找相關素材或開啟資料夾。
     </td>
     <td width="50%">
-      <img src="docs/image/image2.png" alt="新增素材對話框" />
+      <img src="docs/image/add.webp" alt="加入素材，右邊是從 BOOTH 抓來的圖片" />
       <br />
-      <strong>新增與編輯素材</strong>
+      <strong>加入素材</strong>
       <br />
-      新增檔案或資料夾，設定相容模型、標籤、相關連結與備註，也可從 Booth URL 抓取縮圖。
+      選檔案或把檔案拖進視窗，貼上 BOOTH 連結就會填好名稱、店家與圖片。
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/image/image3.png" alt="相關素材搜尋對話框" />
+      <img src="docs/image/related.webp" alt="和一個素材有關的其他素材" />
       <br />
-      <strong>相關素材搜尋</strong>
+      <strong>相關素材</strong>
       <br />
-      依照共同模型、共同標籤與名稱關鍵字，快速找出可能互相關聯的素材。
+      依共同的模型、標籤與名稱，找出可能有關的素材。
     </td>
     <td width="50%">
-      <img src="docs/image/image4.png" alt="VCC 專案套件快照" />
+      <img src="docs/image/vcc.webp" alt="VCC 專案裝了哪些套件" />
       <br />
-      <strong>VCC 專案快照</strong>
+      <strong>VCC 專案</strong>
       <br />
-      掃描 VCC / Unity 專案，查看套件來源、需求版本、最新版本、已安裝版本與缺失狀態。
+      掃描 VCC / Unity 專案，看套件來源、需要的版本、最新版本，以及裝了什麼、缺什麼。
     </td>
   </tr>
 </table>
@@ -98,7 +97,7 @@ VRC Asset Manager 是一個 Windows 桌面應用程式，用來整理 VRChat 創
 | 相關連結 | 保存論壇討論、教學、文件、輔助插件或其他任意 URL。 |
 | Booth 輔助 | 從 Booth URL 讀取 Open Graph 縮圖，減少手動貼圖成本。 |
 | 素材健康檢查 | 掃描素材路徑，標示缺失、空檔案、空資料夾、無法讀取等狀態。 |
-| 右鍵選單 | 針對素材卡片、URL、路徑與輸入框提供對應操作。 |
+| 右鍵選單 | 針對素材、URL、路徑與輸入框提供對應操作。 |
 | 快速鍵 | 使用 `Ctrl+K` 開啟 Command Palette，快速搜尋與執行常用動作。 |
 | VCC 專案 | 追蹤 VCC / Unity 專案，掃描 package manifest 與 repository catalog。 |
 | 存檔備份 | 匯出 / 匯入素材、模型、標籤、連結、VCC 專案與 VCC 相關 metadata。 |
@@ -179,17 +178,13 @@ VRC Asset Manager 採用 local-first 設計。
 
 匯出的存檔可能包含本機路徑與專案位置，公開分享前請先確認內容。
 
-## <a id="ui-reference"></a>UI 參考
-
-前端 UI 以 [v0-vrc-asset-manager](https://github.com/956zs/v0-vrc-asset-manager) 作為設計參考，並依照本專案的 Tauri、SQLite 與本機素材管理流程重新實作。
-
 ## 技術架構
 
 | 層級 | 技術 |
 | --- | --- |
 | Desktop shell | Tauri v2 |
 | Frontend | React, TypeScript, Tailwind CSS |
-| UI primitives | Radix UI + 本地 shadcn-style components |
+| UI primitives | Radix UI |
 | State | Zustand |
 | Backend commands | Rust |
 | Database | SQLite / `rusqlite` |
