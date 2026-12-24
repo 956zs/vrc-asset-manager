@@ -99,8 +99,9 @@ export type AssetStore = {
   saving: boolean;
   boothShopBackfilling: boolean;
   error: string | null;
+  /** Why the library could not be opened at all; the library view shows it. */
+  loadFailure: string | null;
   notice: string | null;
-  noticeTone: "success" | "loading";
   boothShopBackfillProgress: BoothShopBackfillProgress | null;
   librarySettings: LibrarySettings | null;
   importReport: ManagedImportBatchReport | null;
@@ -179,8 +180,8 @@ type AssetStoreStateFields = Pick<
   | "saving"
   | "boothShopBackfilling"
   | "error"
+  | "loadFailure"
   | "notice"
-  | "noticeTone"
   | "boothShopBackfillProgress"
   | "librarySettings"
   | "importReport"
@@ -214,8 +215,8 @@ const initialAssetStoreState: AssetStoreStateFields = {
   saving: false,
   boothShopBackfilling: false,
   error: null,
+  loadFailure: null,
   notice: null,
-  noticeTone: "success",
   boothShopBackfillProgress: null,
   librarySettings: null,
   importReport: null,
@@ -308,23 +309,6 @@ const initialBoothShopBackfillProgress: BoothShopBackfillProgress = {
   failed: 0,
 };
 
-const boothShopBackfillProgressText = (progress: BoothShopBackfillProgress) => {
-  if (progress.total === 0) {
-    return "沒有需要補齊的既有素材。";
-  }
-
-  const percent = Math.round((progress.current / progress.total) * 100);
-  return `BOOTH Shop 回填中：${progress.current}/${progress.total}（${percent}%）。已更新 ${progress.updated}，略過 ${progress.skipped}，失敗 ${progress.failed}。`;
-};
-
-const boothShopBackfillReportText = (report: BoothShopBackfillReport) => {
-  if (report.totalCandidates === 0) {
-    return "沒有需要補齊的 BOOTH Shop 資訊。";
-  }
-
-  return `BOOTH Shop 回填完成：更新 ${report.updated} 筆，略過 ${report.skipped} 筆，失敗 ${report.failed} 筆`;
-};
-
 const errorState = (
   error: unknown,
   state: Partial<
@@ -410,10 +394,15 @@ const createLoadActions = (set: AssetStoreSet, get: AssetStoreGet) => ({
         assets,
         shopOptions,
         librarySettings,
+        loadFailure: null,
         loading: false,
       });
     } catch (error) {
-      if (isCurrentAssetLoad(generation)) set(errorState(error, { loading: false }));
+      if (!isCurrentAssetLoad(generation)) return;
+      const failure = errorState(error, { loading: false });
+      set(
+        get().librarySettings ? failure : { loading: false, loadFailure: failure.error },
+      );
     }
   },
   loadAssets: async () => {
@@ -448,7 +437,7 @@ const createFilterActions = (set: AssetStoreSet, get: AssetStoreGet) => ({
       const librarySettings = await invokeTauri<LibrarySettings>("configure_library_root", {
         rootPath,
       });
-      set({ librarySettings, saving: false, notice: "素材庫根目錄已設定", noticeTone: "success" });
+      set({ librarySettings, saving: false, notice: "素材庫的資料夾設定好了" });
     } catch (error) {
       set(errorState(error, { saving: false }));
       throw error;
@@ -460,7 +449,7 @@ const createFilterActions = (set: AssetStoreSet, get: AssetStoreGet) => ({
       const librarySettings = await invokeTauri<LibrarySettings>("update_library_settings", {
         input,
       });
-      set({ librarySettings, saving: false, notice: "素材庫設定已更新", noticeTone: "success" });
+      set({ librarySettings, saving: false, notice: "資料夾名稱存好了" });
     } catch (error) {
       set(errorState(error, { saving: false }));
       throw error;
@@ -496,8 +485,6 @@ const createFilterActions = (set: AssetStoreSet, get: AssetStoreGet) => ({
       set({
         saving: false,
         importReport: report,
-        notice: `導入完成：${report.succeeded} 成功，${report.failed} 失敗`,
-        noticeTone: "success",
       });
       return report;
     } catch (error) {
@@ -507,14 +494,13 @@ const createFilterActions = (set: AssetStoreSet, get: AssetStoreGet) => ({
   },
   backfillBoothShopMetadata: async () => {
     if (get().boothShopBackfilling) {
-      throw new Error("BOOTH Shop 回填已在進行中");
+      throw new Error("已經在補齊店家了");
     }
     set({
       saving: true,
       boothShopBackfilling: true,
       error: null,
-      notice: "BOOTH Shop 回填中：正在準備既有素材清單...",
-      noticeTone: "loading",
+      notice: null,
       boothShopBackfillProgress: initialBoothShopBackfillProgress,
     });
     let unlisten: (() => void) | null = null;
@@ -523,11 +509,7 @@ const createFilterActions = (set: AssetStoreSet, get: AssetStoreGet) => ({
       unlisten = await listen<BoothShopBackfillProgress>(
         boothShopBackfillProgressEvent,
         (event) => {
-          set({
-            notice: boothShopBackfillProgressText(event.payload),
-            noticeTone: "loading",
-            boothShopBackfillProgress: event.payload,
-          });
+          set({ boothShopBackfillProgress: event.payload });
         },
       );
       const report = await invokeTauri<BoothShopBackfillReport>(
@@ -539,8 +521,8 @@ const createFilterActions = (set: AssetStoreSet, get: AssetStoreGet) => ({
       set({
         saving: false,
         boothShopBackfilling: false,
-        notice: boothShopBackfillReportText(report),
-        noticeTone: "success",
+        notice:
+          report.totalCandidates === 0 ? "每個素材都有店家了" : `補齊了 ${report.updated} 個素材的店家`,
         boothShopBackfillProgress: {
           total: report.totalCandidates,
           current: report.totalCandidates,
@@ -872,8 +854,7 @@ const createExportSaveAction = (set: AssetStoreSet) => async (path: string) => {
       : "";
     set({
       saving: false,
-      notice: `已匯出存檔：${summary.assets} 個素材、${summary.models} 個模型、${summary.tags} 個標籤、${summary.vccProjects} 個 VCC 專案${vccBackupText}`,
-      noticeTone: "success",
+      notice: `存檔匯出好了：${summary.assets} 個素材、${summary.models} 個模型、${summary.tags} 個標籤、${summary.vccProjects} 個 VCC 專案${vccBackupText}`,
     });
   } catch (error) {
     set(errorState(error, { saving: false }));
@@ -891,8 +872,7 @@ const createImportSaveAction = (set: AssetStoreSet, get: AssetStoreGet) => async
     await get().loadAll();
     set({
       saving: false,
-      notice: `已匯入存檔：${summary.assets} 個素材、${summary.models} 個模型、${summary.tags} 個標籤、${summary.vccProjects} 個 VCC 專案`,
-      noticeTone: "success",
+      notice: `存檔匯入好了：${summary.assets} 個素材、${summary.models} 個模型、${summary.tags} 個標籤、${summary.vccProjects} 個 VCC 專案`,
     });
   } catch (error) {
     set(errorState(error, { saving: false }));

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { cloneElement, isValidElement, useId, type ReactElement, type ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -6,29 +6,24 @@ type FormFieldProps = {
   children: ReactNode;
   className?: string;
   label: ReactNode;
-  labelClassName?: string;
-  variant?: "default" | "compact" | "dialog";
 };
 
-const labelVariantClasses: Record<NonNullable<FormFieldProps["variant"]>, string> = {
-  default: "text-sm font-semibold text-foreground/90",
-  compact: "text-xs font-medium text-muted-foreground",
-  dialog: "text-sm font-medium",
-};
+/** The label belongs to the first control when the field holds only one. */
+function FormField({ children, className, label }: FormFieldProps) {
+  const id = useId();
+  const single = isValidElement(children) ? (children as ReactElement<{ id?: string }>) : null;
+  const controlId = single?.props.id ?? id;
 
-function FormField({
-  children,
-  className,
-  label,
-  labelClassName,
-  variant = "default",
-}: FormFieldProps) {
   return (
-    <div className={cn(variant === "compact" ? "space-y-1.5" : "space-y-2", className)}>
-      <label className={cn(labelVariantClasses[variant], labelClassName)}>
+    <div role={single ? undefined : "group"} aria-labelledby={single ? undefined : `${id}-label`} className={cn("min-w-0", className)}>
+      <label
+        id={`${id}-label`}
+        htmlFor={single ? controlId : undefined}
+        className="mb-2 block text-sm text-dim"
+      >
         {label}
       </label>
-      {children}
+      {single ? cloneElement(single, { id: controlId }) : children}
     </div>
   );
 }

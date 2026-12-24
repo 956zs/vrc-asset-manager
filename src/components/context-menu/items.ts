@@ -1,16 +1,4 @@
-import { invokeTauri } from "@/lib/tauri-runtime";
-import { openUrl } from "@tauri-apps/plugin-opener";
-import {
-  ClipboardPaste,
-  Copy,
-  ExternalLink,
-  Eye,
-  FolderOpen,
-  MousePointerClick,
-  Pencil,
-  Search,
-  Scissors,
-} from "lucide-react";
+import { openLink, openLocation } from "@/lib/outside";
 import { useAssetStore } from "@/stores/asset-store";
 import { readClipboard, writeClipboard } from "./clipboard";
 import { canEdit, replaceEditableSelection } from "./targets";
@@ -47,7 +35,6 @@ function createCutItem({
     id: "cut",
     label: "剪下",
     shortcut: "Ctrl+X",
-    icon: Scissors,
     disabled: !editableCanEdit || !editableHasSelection,
     onSelect: async () => {
       if (!editableCanEdit || !editableHasSelection) return;
@@ -66,7 +53,6 @@ function createCopyEditableItem(
     id: "copy",
     label: "複製",
     shortcut: "Ctrl+C",
-    icon: Copy,
     disabled: !editableHasSelection,
     onSelect: () => writeClipboard(menu.editableSelection),
   };
@@ -81,7 +67,6 @@ function createPasteItem(
     id: "paste",
     label: "貼上",
     shortcut: "Ctrl+V",
-    icon: ClipboardPaste,
     disabled: !editableCanEdit,
     onSelect: async () => {
       if (!editableCanEdit) return;
@@ -96,7 +81,6 @@ function createSelectAllItem(editable: EditableElement): ContextMenuAction {
     id: "select-all",
     label: "全選",
     shortcut: "Ctrl+A",
-    icon: MousePointerClick,
     disabled: editable.value.length === 0,
     onSelect: () => {
       editable.focus();
@@ -110,19 +94,23 @@ function createAssetItems(menu: MenuState): ContextMenuItem[] {
     return [];
   }
 
+  const onStage = useAssetStore.getState().selectedAssetId === menu.asset.id;
+
   return [
-    {
-      type: "item",
-      id: "view-asset",
-      label: "查看素材",
-      icon: Eye,
-      onSelect: () => useAssetStore.getState().selectAsset(menu.asset?.id ?? null),
-    },
+    ...(onStage
+      ? []
+      : [
+          {
+            type: "item" as const,
+            id: "view-asset",
+            label: "看這個素材",
+            onSelect: () => useAssetStore.getState().selectAsset(menu.asset?.id ?? null),
+          },
+        ]),
     {
       type: "item",
       id: "edit-asset",
-      label: "編輯素材",
-      icon: Pencil,
+      label: "編輯",
       onSelect: () => {
         if (menu.asset) useAssetStore.getState().requestAssetEdit(menu.asset.id);
       },
@@ -130,8 +118,7 @@ function createAssetItems(menu: MenuState): ContextMenuItem[] {
     {
       type: "item",
       id: "find-related-assets",
-      label: "尋找相關素材",
-      icon: Search,
+      label: "找相關素材",
       onSelect: () => {
         if (menu.asset) useAssetStore.getState().openRelatedAssetSearch(menu.asset.id);
       },
@@ -150,8 +137,7 @@ function createCopyAssetNameItems(menu: MenuState): ContextMenuItem[] {
     {
       type: "item",
       id: "copy-asset-name",
-      label: "複製素材名稱",
-      icon: Copy,
+      label: "複製名稱",
       onSelect: () => writeClipboard(menu.asset?.name ?? ""),
     },
   ];
@@ -167,14 +153,12 @@ function createLinkItems(menu: MenuState): ContextMenuItem[] {
       type: "item",
       id: "open-link",
       label: "開啟連結",
-      icon: ExternalLink,
-      onSelect: () => openUrl(menu.linkUrl ?? ""),
+      onSelect: () => openLink(menu.linkUrl ?? ""),
     },
     {
       type: "item",
       id: "copy-link",
       label: "複製連結",
-      icon: Copy,
       onSelect: () => writeClipboard(menu.linkUrl ?? ""),
     },
   ];
@@ -189,17 +173,13 @@ function createFileItems(menu: MenuState): ContextMenuItem[] {
     {
       type: "item",
       id: "open-file-location",
-      label: "開啟位置",
-      icon: FolderOpen,
-      onSelect: async () => {
-        await invokeTauri("open_file_location", { path: menu.filePath });
-      },
+      label: "開啟資料夾",
+      onSelect: () => openLocation(menu.filePath ?? ""),
     },
     {
       type: "item",
       id: "copy-file-path",
       label: "複製路徑",
-      icon: Copy,
       onSelect: () => writeClipboard(menu.filePath ?? ""),
     },
   ];
@@ -220,7 +200,6 @@ function createSelectionItems(menu: MenuState): ContextMenuItem[] {
             id: "copy-selection",
             label: "複製選取文字",
             shortcut: "Ctrl+C",
-            icon: Copy,
             onSelect: () => writeClipboard(currentSelection),
           },
         ]

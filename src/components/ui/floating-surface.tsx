@@ -2,48 +2,19 @@ import * as React from "react";
 
 import { cn } from "@/lib/utils";
 
-type FloatingSurfacePadding = "none" | "menu" | "tooltip" | "panel";
-type FloatingSurfaceShadow = "lg" | "xl";
-
-type FloatingSurfaceProps = React.HTMLAttributes<HTMLDivElement> & {
-  padding?: FloatingSurfacePadding;
-  shadow?: FloatingSurfaceShadow;
-};
-
-const paddingClasses: Record<FloatingSurfacePadding, string> = {
-  none: "",
-  menu: "p-1",
-  tooltip: "px-3 py-2",
-  panel: "p-1.5",
-};
-
-const shadowClasses: Record<FloatingSurfaceShadow, string> = {
-  lg: "shadow-lg",
-  xl: "shadow-xl",
-};
-
-const FloatingSurface = React.forwardRef<HTMLDivElement, FloatingSurfaceProps>(
-  (
-    {
+const FloatingSurface = React.forwardRef<
+  HTMLDivElement,
+  React.HTMLAttributes<HTMLDivElement>
+>(({ className, ...props }, ref) => (
+  <div
+    ref={ref}
+    className={cn(
+      "rounded-[20px] bg-[#1d1d1f] p-2 text-white shadow-[0_24px_60px_rgb(0_0_0/0.6)] outline-none",
       className,
-      padding = "none",
-      shadow = "xl",
-      ...props
-    },
-    ref,
-  ) => (
-    <div
-      ref={ref}
-      className={cn(
-        "rounded-md border border-border bg-popover text-popover-foreground outline-none",
-        paddingClasses[padding],
-        shadowClasses[shadow],
-        className,
-      )}
-      {...props}
-    />
-  ),
-);
+    )}
+    {...props}
+  />
+));
 
 FloatingSurface.displayName = "FloatingSurface";
 

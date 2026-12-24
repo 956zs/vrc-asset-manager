@@ -1,5 +1,3 @@
-import type { LucideIcon } from "lucide-react";
-
 type CommandPaletteItemKind = "action" | "asset" | "model" | "tag";
 
 export type CommandPaletteItem = {
@@ -9,7 +7,7 @@ export type CommandPaletteItem = {
   title: string;
   subtitle?: string;
   badge?: string;
-  icon: LucideIcon;
+  missing?: boolean;
   thumbnailUrl?: string | null;
   sensitive?: boolean;
   accentColor?: string;

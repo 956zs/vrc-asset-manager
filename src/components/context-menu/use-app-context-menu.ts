@@ -24,8 +24,9 @@ function getMenuContent(event: MouseEvent): MenuContent {
   const selectedText = editable ? editableSelection : getSelectedText();
   const asset = editable ? null : getContextAsset(event.target);
   const linkUrl = editable ? null : getContextUrl(event.target, selectedText);
+  // An asset has a shop page and a folder; elsewhere a link is only a link.
   const filePath =
-    editable || linkUrl ? null : getContextFilePath(event.target, selectedText);
+    editable || (linkUrl && !asset) ? null : getContextFilePath(event.target, selectedText);
 
   return {
     editable,

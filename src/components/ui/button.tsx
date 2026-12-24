@@ -2,30 +2,27 @@ import * as React from "react";
 
 import { cn } from "@/lib/utils";
 
-type ButtonVariant = "default" | "destructive" | "outline" | "secondary" | "ghost" | "link";
-type ButtonSize = "default" | "sm" | "lg" | "icon" | "icon-sm" | "icon-lg";
+type ButtonVariant = "default" | "glass" | "quiet" | "word" | "danger";
+type ButtonSize = "default" | "sm" | "icon";
 
 const baseButtonClassName =
-  "inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium outline-none transition-all disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50";
+  "inline-flex min-w-0 shrink-0 select-none items-center justify-center gap-2 whitespace-nowrap rounded-full font-semibold transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-45 [&_svg]:pointer-events-none [&_svg]:shrink-0";
 
 const buttonVariantClassNames: Record<ButtonVariant, string> = {
-  default: "bg-primary text-primary-foreground hover:bg-primary/90",
-  destructive:
-    "bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:bg-destructive/60 dark:focus-visible:ring-destructive/40",
-  outline:
-    "border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
-  secondary: "bg-secondary text-secondary-foreground hover:bg-secondary/80",
-  ghost: "hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50",
-  link: "text-primary underline-offset-4 hover:underline",
+  /** The one main action of a view. */
+  default: "bg-white text-black hover:bg-white/85",
+  /** Stands on a picture. */
+  glass: "bg-glass text-white ring-1 ring-inset ring-line hover:bg-[#2a2a2d]",
+  /** Stands on black or on a dialog. */
+  quiet: "bg-field text-white hover:bg-field-hover",
+  word: "rounded-md text-dim hover:text-white",
+  danger: "bg-field text-danger hover:bg-danger hover:text-black",
 };
 
 const buttonSizeClassNames: Record<ButtonSize, string> = {
-  default: "h-9 px-4 py-2 has-[>svg]:px-3",
-  sm: "h-8 gap-1.5 rounded-md px-3 has-[>svg]:px-2.5",
-  lg: "h-10 rounded-md px-6 has-[>svg]:px-4",
-  icon: "size-9",
-  "icon-sm": "size-8",
-  "icon-lg": "size-10",
+  default: "h-11 px-6 text-sm",
+  sm: "h-9 px-4 text-sm",
+  icon: "size-11",
 };
 
 function buttonVariants({
@@ -39,8 +36,9 @@ function buttonVariants({
 } = {}) {
   return cn(
     baseButtonClassName,
-    buttonVariantClassNames[variant ?? "default"],
     buttonSizeClassNames[size ?? "default"],
+    variant === "word" && "h-9 px-0",
+    buttonVariantClassNames[variant ?? "default"],
     className,
   );
 }
@@ -49,6 +47,7 @@ function Button({
   className,
   variant,
   size,
+  type = "button",
   ...props
 }: React.ComponentProps<"button"> & {
   size?: ButtonSize | null;
@@ -56,6 +55,7 @@ function Button({
 }) {
   return (
     <button
+      type={type}
       data-slot="button"
       className={buttonVariants({ variant, size, className })}
       {...props}

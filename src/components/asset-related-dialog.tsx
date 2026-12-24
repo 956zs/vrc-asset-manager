@@ -1,18 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, Image as ImageIcon } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { ListRow } from "@/components/ui/list-row";
-import { MetaBadge } from "@/components/ui/meta-badge";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { Spinner } from "@/components/ui/spinner";
-import { SurfaceBox } from "@/components/ui/surface-box";
+
+import { AssetTile, assetContextData, assetName } from "@/components/library/asset-tile";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { useAssetStore } from "@/stores/asset-store";
 import type { Asset } from "@/types";
 
@@ -27,8 +16,6 @@ type RelatedAssetLookup = {
   sourceTagIds: Set<number>;
   sourceTokens: Set<string>;
 };
-
-const displayAssetName = (asset: Asset) => asset.display_name || asset.name;
 
 const tokenize = (value: string) => {
   const tokens: string[] = [];
@@ -46,7 +33,7 @@ const tokenize = (value: string) => {
 const buildRelatedAssetLookup = (source: Asset): RelatedAssetLookup => ({
   sourceModelIds: new Set(source.models.map((model) => model.id)),
   sourceTagIds: new Set(source.tags.map((tag) => tag.id)),
-  sourceTokens: new Set(tokenize(displayAssetName(source))),
+  sourceTokens: new Set(tokenize(assetName(source))),
 });
 
 const scoreRelatedAsset = (
@@ -59,23 +46,23 @@ const scoreRelatedAsset = (
   for (const model of asset.models) {
     if (lookup.sourceModelIds.has(model.id)) {
       score += 4;
-      reasons.push(`模型：${model.display_name || model.name}`);
+      reasons.push(model.display_name || model.name);
     }
   }
 
   for (const tag of asset.tags) {
     if (lookup.sourceTagIds.has(tag.id)) {
       score += 3;
-      reasons.push(`標籤：${tag.name}`);
+      reasons.push(tag.name);
     }
   }
 
   let tokenReasonCount = 0;
-  for (const token of tokenize(displayAssetName(asset))) {
+  for (const token of tokenize(assetName(asset))) {
     if (lookup.sourceTokens.has(token)) {
       score += 1;
       if (tokenReasonCount < 2) {
-        reasons.push(`名稱：${token}`);
+        reasons.push(`「${token}」`);
       }
       tokenReasonCount += 1;
     }
@@ -103,231 +90,92 @@ const buildRelatedAssets = (source: Asset, assets: Asset[]): RelatedAsset[] => {
     if (right.score !== left.score) {
       return right.score - left.score;
     }
-    return displayAssetName(left.asset).localeCompare(displayAssetName(right.asset));
+    return assetName(left.asset).localeCompare(assetName(right.asset));
   });
 };
 
-type AssetRelatedDialogController = {
-  loading: boolean;
-  open: boolean;
-  relatedAssets: RelatedAsset[];
-  sourceAsset: Asset | null;
-  closeRelatedAssetSearch: () => void;
-  onSelectAsset: (assetId: number) => void;
-};
-
-function useAssetRelatedDialogController(): AssetRelatedDialogController {
-  const {
-    relatedAssetSearchId,
-    closeRelatedAssetSearch,
-    selectAsset,
-    getAllAssets,
-  } = useAssetStore();
-  const [assets, setAssets] = useState<Asset[]>([]);
-  const [loading, setLoading] = useState(false);
+function useRelatedAssets(sourceId: number | null) {
+  const getAllAssets = useAssetStore((state) => state.getAllAssets);
+  const [assets, setAssets] = useState<Asset[] | null>(null);
 
   useEffect(() => {
-    if (relatedAssetSearchId === null) {
-      return;
-    }
+    if (sourceId === null) return;
 
-    setLoading(true);
-    void getAllAssets()
-      .then(setAssets)
+    let current = true;
+    setAssets(null);
+    getAllAssets()
+      .then((loaded) => {
+        if (current) setAssets(loaded);
+      })
       .catch((error) => {
         console.warn(error);
-        setAssets([]);
-      })
-      .finally(() => setLoading(false));
-  }, [relatedAssetSearchId, getAllAssets]);
+        if (current) setAssets([]);
+      });
+    return () => {
+      current = false;
+    };
+  }, [getAllAssets, sourceId]);
 
-  const sourceAsset = useMemo(
-    () => assets.find((asset) => asset.id === relatedAssetSearchId) ?? null,
-    [assets, relatedAssetSearchId],
-  );
-  const relatedAssets = useMemo(
-    () => (sourceAsset ? buildRelatedAssets(sourceAsset, assets) : []),
-    [assets, sourceAsset],
-  );
-
-  return {
-    loading,
-    open: relatedAssetSearchId !== null,
-    relatedAssets,
-    sourceAsset,
-    closeRelatedAssetSearch,
-    onSelectAsset: (assetId) => {
-      selectAsset(assetId);
-      closeRelatedAssetSearch();
-    },
-  };
+  return useMemo(() => {
+    const source = assets?.find((asset) => asset.id === sourceId) ?? null;
+    return {
+      loading: assets === null,
+      source,
+      related: source && assets ? buildRelatedAssets(source, assets) : [],
+    };
+  }, [assets, sourceId]);
 }
 
-function SourceAssetSummary({ asset }: { asset: Asset | null }) {
-  if (!asset) {
-    return null;
-  }
+/** Assets that share a model, a tag or a word of the name, closest first. */
+export function AssetRelatedDialog() {
+  const sourceId = useAssetStore((state) => state.relatedAssetSearchId);
+  const close = useAssetStore((state) => state.closeRelatedAssetSearch);
+  const selectAsset = useAssetStore((state) => state.selectAsset);
+  const { loading, source, related } = useRelatedAssets(sourceId);
+  const title = loading
+    ? "找相關素材"
+    : related.length > 0 && source
+      ? `和「${assetName(source)}」有關`
+      : "沒有相關的素材";
 
   return (
-    <SurfaceBox className="bg-muted/40 p-3">
-      <p className="text-xs text-muted-foreground">來源素材</p>
-      <p className="mt-1 truncate text-sm font-medium text-foreground">
-        {displayAssetName(asset)}
-      </p>
-    </SurfaceBox>
-  );
-}
-
-function LoadingRelatedAssets() {
-  return (
-    <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-      <Spinner />
-      搜尋中
-    </div>
-  );
-}
-
-function RelatedAssetThumbnail({ asset }: { asset: Asset }) {
-  return (
-    <div className="flex aspect-square items-center justify-center overflow-hidden rounded-md bg-muted">
-      {asset.thumbnail_url ? (
-        <img
-          src={asset.thumbnail_url}
-          alt={displayAssetName(asset)}
-          className="h-full w-full object-cover"
-        />
-      ) : (
-        <ImageIcon className="h-6 w-6 text-muted-foreground/60" />
-      )}
-    </div>
-  );
-}
-
-function RelatedAssetReasons({ reasons }: { reasons: string[] }) {
-  return (
-    <div className="mt-1 flex flex-wrap gap-1">
-      {reasons.slice(0, 4).map((reason) => (
-        <MetaBadge key={reason} variant="secondary">
-          {reason}
-        </MetaBadge>
-      ))}
-    </div>
-  );
-}
-
-function RelatedAssetRow({
-  relatedAsset,
-  onSelectAsset,
-}: {
-  relatedAsset: RelatedAsset;
-  onSelectAsset: (assetId: number) => void;
-}) {
-  const { asset, reasons } = relatedAsset;
-
-  return (
-    <ListRow
-      surface="card"
-      className="p-2"
-      leading={<RelatedAssetThumbnail asset={asset} />}
-      onClick={() => onSelectAsset(asset.id)}
-      title={displayAssetName(asset)}
-      titleClassName="text-card-foreground"
-      trailing={<ArrowRight className="h-4 w-4 text-muted-foreground" />}
-    >
-      <RelatedAssetReasons reasons={reasons} />
-    </ListRow>
-  );
-}
-
-function RelatedAssetsList({
-  relatedAssets,
-  onSelectAsset,
-}: Pick<AssetRelatedDialogController, "relatedAssets" | "onSelectAsset">) {
-  if (relatedAssets.length === 0) {
-    return (
-      <div className="py-10 text-center text-sm text-muted-foreground">
-        沒有找到明顯相關的素材
-      </div>
-    );
-  }
-
-  return (
-    <>
-      {relatedAssets.map((relatedAsset) => (
-        <RelatedAssetRow
-          key={relatedAsset.asset.id}
-          relatedAsset={relatedAsset}
-          onSelectAsset={onSelectAsset}
-        />
-      ))}
-    </>
-  );
-}
-
-function RelatedAssetsScrollArea({
-  loading,
-  relatedAssets,
-  onSelectAsset,
-}: Pick<
-  AssetRelatedDialogController,
-  "loading" | "relatedAssets" | "onSelectAsset"
->) {
-  return (
-    <ScrollArea className="min-h-0 max-h-[56vh]">
-      <div className="space-y-2 pr-3">
-        {loading ? (
-          <LoadingRelatedAssets />
-        ) : (
-          <RelatedAssetsList
-            relatedAssets={relatedAssets}
-            onSelectAsset={onSelectAsset}
-          />
-        )}
-      </div>
-    </ScrollArea>
-  );
-}
-
-function AssetRelatedDialogLayout({
-  loading,
-  open,
-  relatedAssets,
-  sourceAsset,
-  closeRelatedAssetSearch,
-  onSelectAsset,
-}: AssetRelatedDialogController) {
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(open) => {
-        if (!open) {
-          closeRelatedAssetSearch();
-        }
-      }}
-    >
-      <DialogContent className="max-h-[86vh] min-w-0 overflow-hidden sm:max-w-[720px]">
-        <DialogHeader>
-          <DialogTitle>相關素材</DialogTitle>
-          <DialogDescription>
-            依相同模型、標籤與名稱關鍵字尋找可能相關的素材
-          </DialogDescription>
-        </DialogHeader>
-        <SourceAssetSummary asset={sourceAsset} />
-        <RelatedAssetsScrollArea
-          loading={loading}
-          relatedAssets={relatedAssets}
-          onSelectAsset={onSelectAsset}
-        />
-        <div className="flex justify-end">
-          <Button type="button" variant="outline" onClick={closeRelatedAssetSearch}>
-            關閉
-          </Button>
+    <Dialog open={sourceId !== null} onOpenChange={(open) => !open && close()}>
+      <DialogContent full>
+        <div className="shrink-0 pt-9 pr-[calc(var(--edge)+72px)] pb-8 pl-(--edge)">
+          <DialogTitle className="truncate">{title}</DialogTitle>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto pb-16">
+          {loading && (
+            <p role="status" className="px-(--edge) text-dim">
+              讀取中
+            </p>
+          )}
+          <ul className="grid grid-cols-[repeat(auto-fill,minmax(clamp(208px,19vw,340px),1fr))] gap-y-10">
+            {related.map(({ asset, reasons }) => (
+              <li key={asset.id} className="min-w-0">
+                <button
+                  type="button"
+                  {...assetContextData(asset)}
+                  className="group block w-full text-left focus-visible:-outline-offset-4"
+                  onClick={() => {
+                    selectAsset(asset.id);
+                    close();
+                  }}
+                >
+                  <AssetTile
+                    asset={asset}
+                    className="transition-[filter] duration-150 group-hover:brightness-115"
+                  />
+                  <span className="mt-3 block truncate px-4 font-semibold">{assetName(asset)}</span>
+                  <span className="block truncate px-4 text-sm text-dim">
+                    {reasons.slice(0, 4).join("、")}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
       </DialogContent>
     </Dialog>
   );
-}
-
-export function AssetRelatedDialog() {
-  return <AssetRelatedDialogLayout {...useAssetRelatedDialogController()} />;
 }

@@ -1,33 +1,15 @@
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import {
-  Boxes,
-  Eraser,
-  Image as ImageIcon,
-  Images,
-  Package,
-  PackagePlus,
-  Pencil,
-  Search,
-  Tag,
-  User,
-} from "lucide-react";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { IconTile } from "@/components/ui/icon-tile";
-import { MetaBadge } from "@/components/ui/meta-badge";
-import { ScrollArea } from "@/components/ui/scroll-area";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Spinner } from "@/components/ui/spinner";
+import { emptyFilters } from "@/lib/asset-filters";
 import { hasSensitiveAssetTags } from "@/lib/sensitive-content";
 import { cn } from "@/lib/utils";
 import { type AssetStore, useAssetStore } from "@/stores/asset-store";
@@ -74,10 +56,6 @@ type CommandPaletteRowProps = {
   active: boolean;
   onActivate: (index: number) => void;
   onRun: (item: CommandPaletteItem) => void;
-};
-
-type CommandPaletteItemIconProps = {
-  item: CommandPaletteItem;
 };
 
 type AssetItemOptions = {
@@ -194,15 +172,6 @@ type TagCommandPaletteItemsOptions = {
   setFilters: (filters: AssetFilters) => void;
 };
 
-const emptyFilters: AssetFilters = {
-  search: "",
-  category: null,
-  modelIds: [],
-  tagIds: [],
-  shopFilters: [],
-  statusFilters: [],
-  sortOrder: "updatedDesc",
-};
 const assetPreviewModelLimit = 2;
 const assetPreviewTagLimit = 3;
 const defaultVisibleAssetLimit = 8;
@@ -274,8 +243,8 @@ function createAssetItem({
     group: "素材",
     title,
     subtitle: metadata.subtitle,
-    badge: asset.file_exists ? undefined : "缺失",
-    icon: Package,
+    badge: asset.file_exists ? undefined : "檔案遺失",
+    missing: !asset.file_exists,
     thumbnailUrl: asset.thumbnail_url,
     sensitive: hasSensitiveAssetTags(asset),
     keywords: metadata.keywords,
@@ -298,21 +267,11 @@ function createModelItem({
     kind: "model",
     group: "模型",
     title: model.display_name || model.name,
-    subtitle: "依模型篩選",
-    badge: `${assetCount} 素材`,
-    icon: User,
+    badge: String(assetCount),
     keywords: [model.name, model.display_name ?? "", "model", "avatar", "模型", "素體"],
     onSelect: () => {
       showAssets();
-      setFilters({
-        search: "",
-        category: null,
-        modelIds: [model.id],
-        tagIds: [],
-        shopFilters: [],
-        statusFilters: [],
-        sortOrder: "updatedDesc",
-      });
+      setFilters({ ...emptyFilters, modelIds: [model.id] });
     },
   };
 }
@@ -328,22 +287,12 @@ function createTagItem({
     kind: "tag",
     group: "標籤",
     title: tag.name,
-    subtitle: "依標籤篩選",
-    badge: `${assetCount} 素材`,
-    icon: Tag,
+    badge: String(assetCount),
     accentColor: tag.color,
     keywords: [tag.name, "tag", "label", "標籤"],
     onSelect: () => {
       showAssets();
-      setFilters({
-        search: "",
-        category: null,
-        modelIds: [],
-        tagIds: [tag.id],
-        shopFilters: [],
-        statusFilters: [],
-        sortOrder: "updatedDesc",
-      });
+      setFilters({ ...emptyFilters, tagIds: [tag.id] });
     },
   };
 }
@@ -356,21 +305,17 @@ function createNavigationActionItems(
     {
       id: "action-assets",
       kind: "action",
-      group: "常用操作",
-      title: "切換到素材庫",
-      subtitle: "VRC Asset Manager",
-      icon: Images,
-      keywords: ["assets", "asset", "素材", "素材庫"],
+      group: "操作",
+      title: "素材庫",
+      keywords: ["assets", "asset", "切換到素材庫"],
       onSelect: showAssets,
     },
     {
       id: "action-vcc",
       kind: "action",
-      group: "常用操作",
-      title: "切換到 VCC",
-      subtitle: "VPM 專案與套件",
-      icon: Boxes,
-      keywords: ["vcc", "vpm", "package", "套件", "專案"],
+      group: "操作",
+      title: "VCC 專案",
+      keywords: ["切換到 VCC", "vcc", "vpm", "package", "套件", "專案"],
       onSelect: showVcc,
     },
   ];
@@ -391,30 +336,24 @@ function createCreationActionItems(
     {
       id: "action-add-asset",
       kind: "action",
-      group: "常用操作",
-      title: "新增素材",
-      subtitle: "建立新的素材記錄",
-      icon: PackagePlus,
+      group: "操作",
+      title: "加入素材",
       keywords: ["new", "add", "create", "新增", "素材"],
       onSelect: () => openDialog(options.setAddAssetDialogOpen),
     },
     {
       id: "action-add-model",
       kind: "action",
-      group: "常用操作",
+      group: "操作",
       title: "新增模型",
-      subtitle: "加入素體篩選項目",
-      icon: User,
       keywords: ["new", "add", "model", "avatar", "新增", "模型", "素體"],
       onSelect: () => openDialog(options.setAddModelDialogOpen),
     },
     {
       id: "action-add-tag",
       kind: "action",
-      group: "常用操作",
+      group: "操作",
       title: "新增標籤",
-      subtitle: "加入素材分類",
-      icon: Tag,
       keywords: ["new", "add", "tag", "新增", "標籤"],
       onSelect: () => openDialog(options.setAddTagDialogOpen),
     },
@@ -436,10 +375,8 @@ function createSelectedAssetActionItem({
   return {
     id: "action-edit-selected-asset",
     kind: "action",
-    group: "常用操作",
+    group: "操作",
     title: "編輯目前素材",
-    subtitle: "開啟右側編輯模式",
-    icon: Pencil,
     keywords: ["edit", "modify", "編輯", "素材"],
     onSelect: () => {
       showAssets();
@@ -463,10 +400,8 @@ function createClearFiltersActionItem({
   return {
     id: "action-clear-filters",
     kind: "action",
-    group: "常用操作",
-    title: "清除目前篩選",
-    subtitle: "回到完整素材列表",
-    icon: Eraser,
+    group: "操作",
+    title: "清除篩選",
     keywords: ["clear", "reset", "filter", "清除", "篩選"],
     onSelect: () => {
       showAssets();
@@ -676,6 +611,14 @@ function useCommandPaletteItemSets({
   showVcc,
 }: CommandPaletteItemSetsOptions): CommandPaletteItemSets {
   const { modelAssetCounts, tagAssetCounts } = useCommandPaletteAssetCounts(allAssets);
+  const { selectAsset, setFilters } = store;
+  const showResults = useCallback(
+    (filters: AssetFilters) => {
+      selectAsset(null);
+      setFilters(filters);
+    },
+    [selectAsset, setFilters],
+  );
   const baseActionItems = useBaseActionItems({
     hasActiveFilters: hasCommandPaletteActiveFilters(store.filters),
     requestAssetEdit: store.requestAssetEdit,
@@ -683,27 +626,27 @@ function useCommandPaletteItemSets({
     setAddAssetDialogOpen: store.setAddAssetDialogOpen,
     setAddModelDialogOpen: store.setAddModelDialogOpen,
     setAddTagDialogOpen: store.setAddTagDialogOpen,
-    setFilters: store.setFilters,
+    setFilters: showResults,
     showAssets,
     showVcc,
   });
   const assetItems = useAssetCommandPaletteItems({
     allAssets,
     showAssets,
-    selectAsset: store.selectAsset,
-    setFilters: store.setFilters,
+    selectAsset,
+    setFilters,
   });
   const modelItems = useModelCommandPaletteItems({
     models: store.models,
     modelAssetCounts,
     showAssets,
-    setFilters: store.setFilters,
+    setFilters: showResults,
   });
   const tagItems = useTagCommandPaletteItems({
     tags: store.tags,
     tagAssetCounts,
     showAssets,
-    setFilters: store.setFilters,
+    setFilters: showResults,
   });
   const visibleItems = useVisibleCommandPaletteItems({
     query,
@@ -712,7 +655,7 @@ function useCommandPaletteItemSets({
     modelItems,
     tagItems,
     showAssets,
-    setFilters: store.setFilters,
+    setFilters: showResults,
   });
   return { visibleItems, ...useCommandPaletteResultIndexes(visibleItems) };
 }
@@ -727,20 +670,10 @@ function createSearchActionItem(
     kind: "action",
     group: "搜尋",
     title: `搜尋「${cleanedQuery}」`,
-    subtitle: "套用素材搜尋",
-    icon: Search,
     keywords: [cleanedQuery, "search", "find", "搜尋"],
     onSelect: () => {
       showAssets();
-      setFilters({
-        search: cleanedQuery,
-        category: null,
-        modelIds: [],
-        tagIds: [],
-        shopFilters: [],
-        statusFilters: [],
-        sortOrder: "updatedDesc",
-      });
+      setFilters({ ...emptyFilters, search: cleanedQuery });
     },
   };
 }
@@ -907,69 +840,54 @@ function CommandPaletteSearchBar({
   onQueryChange,
 }: CommandPaletteSearchBarProps) {
   return (
-    <div className="flex items-center gap-3 border-b border-border px-4 py-3">
-      <Search className="h-5 w-5 shrink-0 text-muted-foreground" />
+    <div className="flex shrink-0 items-center gap-4 px-7 pt-6 pb-4">
       <input
         ref={inputRef}
         type="search"
+        role="combobox"
+        aria-expanded="true"
+        aria-controls="command-palette-results"
         value={query}
         aria-label="快速搜尋"
-        placeholder="搜尋素材、模型、標籤或操作"
-        className="h-10 min-w-0 flex-1 bg-transparent text-base text-foreground outline-none placeholder:text-muted-foreground"
+        placeholder="素材、模型、標籤或操作"
+        autoComplete="off"
+        spellCheck={false}
+        className="h-12 min-w-0 flex-1 bg-transparent text-title font-semibold outline-none placeholder:text-dim"
         onChange={(event) => onQueryChange(event.target.value)}
       />
-      {loading ? (
-        <Spinner className="shrink-0 text-muted-foreground" />
-      ) : (
-        <div className="hidden shrink-0 items-center gap-1 sm:flex">
-          <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
-            Ctrl
-          </kbd>
-          <kbd className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
-            K
-          </kbd>
-        </div>
-      )}
+      {loading && <Spinner className="shrink-0 text-dim" />}
     </div>
   );
 }
 
-function CommandPaletteItemIcon({ item }: CommandPaletteItemIconProps) {
-  const Icon = item.icon;
+function CommandPaletteItemMark({ item }: { item: CommandPaletteItem }) {
+  if (item.kind === "asset") {
+    return (
+      <span
+        data-sensitive-preview={item.sensitive && item.thumbnailUrl ? "" : undefined}
+        className="relative size-12 shrink-0 overflow-hidden bg-black"
+      >
+        {item.thumbnailUrl && (
+          <img
+            src={item.thumbnailUrl}
+            alt=""
+            className={cn("size-full object-cover", item.sensitive && "sensitive-thumbnail-media")}
+            onError={(event) => {
+              event.currentTarget.hidden = true;
+            }}
+          />
+        )}
+      </span>
+    );
+  }
 
-  return (
-    <IconTile
-      data-sensitive-preview={
-        item.kind === "asset" && item.sensitive && item.thumbnailUrl
-          ? ""
-          : undefined
-      }
-      className={cn(
-        "overflow-hidden border border-border",
-        item.kind === "tag" && "border-transparent bg-transparent",
-      )}
-    >
-      {item.thumbnailUrl ? (
-        <img
-          src={item.thumbnailUrl}
-          alt={item.title}
-          className={cn(
-            "h-full w-full object-cover",
-            item.sensitive && "sensitive-thumbnail-media",
-          )}
-        />
-      ) : item.kind === "tag" && item.accentColor ? (
-        <span
-          className="size-4 rounded-full"
-          style={{ backgroundColor: item.accentColor }}
-        />
-      ) : item.kind === "asset" ? (
-        <ImageIcon className="h-5 w-5" />
-      ) : (
-        <Icon className="h-5 w-5" />
-      )}
-    </IconTile>
-  );
+  return item.accentColor ? (
+    <span
+      aria-hidden="true"
+      className="size-2.5 shrink-0 rounded-full"
+      style={{ backgroundColor: item.accentColor }}
+    />
+  ) : null;
 }
 
 function CommandPaletteRow({
@@ -982,28 +900,24 @@ function CommandPaletteRow({
   return (
     <button
       type="button"
+      role="option"
+      aria-selected={active}
       data-command-palette-item=""
       data-active={active ? "true" : undefined}
       className={cn(
-        "grid w-full grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-3 rounded-md px-2 py-2 text-left transition-colors",
-        active ? "bg-accent text-accent-foreground" : "text-foreground hover:bg-accent/60",
+        "flex min-h-12 w-full items-center gap-4 rounded-2xl text-left",
+        item.kind === "asset" ? "py-2 pr-4 pl-3" : "px-4 py-2",
+        active && "bg-field-hover",
       )}
-      onMouseEnter={() => itemIndex >= 0 && onActivate(itemIndex)}
+      onMouseMove={() => itemIndex >= 0 && !active && onActivate(itemIndex)}
       onClick={() => onRun(item)}
     >
-      <CommandPaletteItemIcon item={item} />
-      <span className="min-w-0">
-        <span className="block truncate text-sm font-medium">{item.title}</span>
-        {item.subtitle && (
-          <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-            {item.subtitle}
-          </span>
-        )}
-      </span>
+      <CommandPaletteItemMark item={item} />
+      <span className="mr-auto min-w-0 truncate font-semibold">{item.title}</span>
       {item.badge && (
-        <MetaBadge className={cn("text-xs", active && "bg-background/70")}>
+        <span className={cn("shrink-0 text-sm", item.missing ? "text-danger" : "text-dim")}>
           {item.badge}
-        </MetaBadge>
+        </span>
       )}
     </button>
   );
@@ -1017,25 +931,21 @@ function CommandPaletteGroupSection({
   onRun,
 }: CommandPaletteGroupSectionProps) {
   return (
-    <section className="space-y-1">
-      <h3 className="px-2 text-xs font-medium text-muted-foreground">
-        {group.title}
-      </h3>
-      <div className="space-y-1">
-        {group.items.map((item) => {
-          const itemIndex = itemIndexById.get(item.id) ?? -1;
-          return (
-            <CommandPaletteRow
-              key={item.id}
-              item={item}
-              itemIndex={itemIndex}
-              active={itemIndex === activeIndex}
-              onActivate={onActivate}
-              onRun={onRun}
-            />
-          );
-        })}
-      </div>
+    <section aria-label={group.title}>
+      <h3 className="px-4 pt-4 pb-1 text-sm text-dim">{group.title}</h3>
+      {group.items.map((item) => {
+        const itemIndex = itemIndexById.get(item.id) ?? -1;
+        return (
+          <CommandPaletteRow
+            key={item.id}
+            item={item}
+            itemIndex={itemIndex}
+            active={itemIndex === activeIndex}
+            onActivate={onActivate}
+            onRun={onRun}
+          />
+        );
+      })}
     </section>
   );
 }
@@ -1048,26 +958,27 @@ function CommandPaletteResults({
   onRun,
 }: CommandPaletteResultsProps) {
   return (
-    <ScrollArea className="max-h-[58vh] min-h-[220px]">
+    <div
+      id="command-palette-results"
+      role="listbox"
+      aria-label="結果"
+      className="min-h-0 flex-1 overflow-y-auto px-3 pb-4"
+    >
       {groups.length > 0 ? (
-        <div className="space-y-4 p-3">
-          {groups.map((group) => (
-            <CommandPaletteGroupSection
-              key={group.title}
-              group={group}
-              itemIndexById={itemIndexById}
-              activeIndex={activeIndex}
-              onActivate={onActivate}
-              onRun={onRun}
-            />
-          ))}
-        </div>
+        groups.map((group) => (
+          <CommandPaletteGroupSection
+            key={group.title}
+            group={group}
+            itemIndexById={itemIndexById}
+            activeIndex={activeIndex}
+            onActivate={onActivate}
+            onRun={onRun}
+          />
+        ))
       ) : (
-        <div className="flex h-[220px] items-center justify-center text-sm text-muted-foreground">
-          找不到符合的項目
-        </div>
+        <p className="px-4 py-6 text-dim">找不到</p>
       )}
-    </ScrollArea>
+    </div>
   );
 }
 
@@ -1089,12 +1000,10 @@ function CommandPaletteLayout({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showCloseButton={false}
-        className="top-[18vh] max-h-[78vh] min-w-0 translate-y-0 overflow-hidden p-0 sm:max-w-[680px]"
+        className="top-[12vh] h-[min(640px,76vh)] max-w-[720px] translate-y-0 overflow-hidden"
         onKeyDown={onKeyDown}
       >
-        <DialogHeader className="sr-only">
-          <DialogTitle>快速搜尋</DialogTitle>
-        </DialogHeader>
+        <DialogTitle className="sr-only">快速搜尋</DialogTitle>
         <CommandPaletteSearchBar
           inputRef={inputRef}
           query={query}

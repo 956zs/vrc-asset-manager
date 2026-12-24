@@ -1,16 +1,4 @@
-import type { AssetHealthIssue } from "@/types";
-
-export type SettingsTab = "overview" | "library" | "updates" | "health" | "about";
-
-export type UpdateStatus =
-  | "idle"
-  | "checking"
-  | "available"
-  | "current"
-  | "unavailable"
-  | "downloading"
-  | "installed"
-  | "error";
+import type { AssetHealthIssue, AssetHealthSummary, LibrarySettings } from "@/types";
 
 export const releaseUrl = "https://github.com/956zs/vrc-asset-manager/releases";
 
@@ -28,51 +16,56 @@ const releaseJsonUnavailablePatterns = [
   "404",
 ];
 
-export const isReleaseJsonUnavailable = (message: string) => {
+const isReleaseJsonUnavailable = (message: string) => {
   const normalized = message.toLowerCase();
 
-  return releaseJsonUnavailablePatterns.some((pattern) =>
-    normalized.includes(pattern),
-  );
+  return releaseJsonUnavailablePatterns.some((pattern) => normalized.includes(pattern));
 };
 
-export const formatUpdateErrorMessage = (
-  message: string,
-  appVersion: string | null,
-) => {
-  if (isReleaseJsonUnavailable(message)) {
-    return isPrereleaseVersion(appVersion)
-      ? "目前 beta 版沒有可用的公開更新資訊。Draft / prerelease 不會透過 stable 更新端點推送，請到 GitHub Releases 手動確認。"
-      : "目前沒有可用的公開更新資訊。請稍後再試，或到 GitHub Releases 手動確認。";
-  }
-
-  return message;
+export const updateErrorText = (message: string, appVersion: string | null) => {
+  if (!isReleaseJsonUnavailable(message)) return message;
+  return isPrereleaseVersion(appVersion)
+    ? "測試版不會自動收到更新，請到 GitHub 看看有沒有新版"
+    : "現在查不到新版本，請稍後再試，或到 GitHub 看看";
 };
 
 export const formatPercent = (downloaded: number, total: number | null) => {
-  if (!total || total <= 0) {
-    return null;
-  }
-
+  if (!total || total <= 0) return null;
   return Math.min(100, Math.round((downloaded / total) * 100));
 };
 
-export const displayIssueName = (issue: AssetHealthIssue) =>
-  issue.displayName || issue.name;
+export const issueName = (issue: AssetHealthIssue) => issue.displayName || issue.name;
 
-export const issueLabel = (status: string) => {
-  switch (status) {
-    case "missing":
-      return "缺失";
-    case "unreadable":
-      return "無法讀取";
-    case "emptyFile":
-      return "空檔案";
-    case "emptyDirectory":
-      return "空資料夾";
-    case "unsupported":
-      return "不支援";
-    default:
-      return status;
-  }
+const issueLabels: Record<string, string> = {
+  missing: "找不到",
+  unreadable: "讀不到",
+  emptyFile: "空的檔案",
+  emptyDirectory: "空的資料夾",
+  unsupported: "不支援",
 };
+
+export const issueLabel = (status: string) => issueLabels[status] ?? status;
+
+export const healthText = ({ total, issues }: AssetHealthSummary) => {
+  if (total === 0) return "素材庫還是空的";
+  if (issues.length === 0) return `${total} 個素材的檔案都沒有問題`;
+  return `${issues.length} 個素材的檔案有問題`;
+};
+
+export type FolderNames = Pick<LibrarySettings, "avatarFolder" | "accessoryFolder" | "worldFolder">;
+
+const defaultFolderNames: FolderNames = {
+  avatarFolder: "素體",
+  accessoryFolder: "素體配件",
+  worldFolder: "世界",
+};
+
+export const folderNames = (settings: LibrarySettings | null): FolderNames => {
+  const { avatarFolder, accessoryFolder, worldFolder } = settings ?? defaultFolderNames;
+  return { avatarFolder, accessoryFolder, worldFolder };
+};
+
+export const sameFolderNames = (left: FolderNames, right: FolderNames) =>
+  left.avatarFolder === right.avatarFolder &&
+  left.accessoryFolder === right.accessoryFolder &&
+  left.worldFolder === right.worldFolder;

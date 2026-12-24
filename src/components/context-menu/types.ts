@@ -1,5 +1,3 @@
-import type { ComponentType } from "react";
-
 export type EditableElement = HTMLInputElement | HTMLTextAreaElement;
 
 export type ContextMenuItem =
@@ -9,7 +7,6 @@ export type ContextMenuItem =
       label: string;
       shortcut?: string;
       disabled?: boolean;
-      icon: ComponentType<{ className?: string }>;
       onSelect: () => void | Promise<void>;
     }
   | { type: "separator"; id: string };
@@ -29,5 +26,5 @@ export type MenuState = {
 };
 
 export const menuWidth = 224;
-export const rowHeight = 34;
+export const rowHeight = 40;
 export const menuPadding = 8;

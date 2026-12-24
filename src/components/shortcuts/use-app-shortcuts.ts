@@ -1,5 +1,5 @@
 import { useEffect, useMemo } from "react";
-import { invokeTauri } from "@/lib/tauri-runtime";
+import { openLocation } from "@/lib/outside";
 import { selectSelectedAsset, useAssetStore } from "@/stores/asset-store";
 import type { Asset } from "@/types";
 
@@ -53,9 +53,6 @@ const focusAssetSearch = () => {
   input?.focus();
   input?.select();
 };
-
-const isAssetDetailEditing = () =>
-  Boolean(document.querySelector("[data-asset-detail-editing='true']"));
 
 function useShortcutActions({
   isAssetView,
@@ -202,23 +199,11 @@ function handleSelectedAssetShortcuts(
   if (context.modifier && context.key === "o") {
     event.preventDefault();
     if (actions.isAssetView && actions.selectedAsset?.file_path.trim()) {
-      void invokeTauri("open_file_location", { path: actions.selectedAsset.file_path });
+      void openLocation(actions.selectedAsset.file_path);
     }
     return true;
   }
   return false;
-}
-
-function handleEscapeShortcut(event: KeyboardEvent, actions: AppShortcutActions) {
-  if (event.key !== "Escape" || !actions.isAssetView || actions.selectedAssetId === null) {
-    return false;
-  }
-  if (isAssetDetailEditing()) {
-    return true;
-  }
-  event.preventDefault();
-  actions.selectAsset(null);
-  return true;
 }
 
 function handleAppShortcut(event: KeyboardEvent, actions: AppShortcutActions) {
@@ -232,8 +217,7 @@ function handleAppShortcut(event: KeyboardEvent, actions: AppShortcutActions) {
   if (handleViewShortcuts(event, context, actions)) return;
   if (handleAssetSearchShortcuts(event, context, actions)) return;
   if (handleCreateShortcuts(event, context, actions)) return;
-  if (handleSelectedAssetShortcuts(event, context, actions)) return;
-  handleEscapeShortcut(event, actions);
+  handleSelectedAssetShortcuts(event, context, actions);
 }
 
 export function useAppShortcuts(input: UseAppShortcutsInput) {

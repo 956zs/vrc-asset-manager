@@ -1,172 +1,91 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
+  DialogBody,
   DialogContent,
-  DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { DialogActionBar } from "@/components/ui/dialog-action-bar";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { useAssetStore } from "@/stores/asset-store";
-import type { Model } from "@/types";
 
-type ModelDialogForm = {
-  canSubmit: boolean;
-  displayName: string;
-  name: string;
-  reset: () => void;
-  setDisplayName: (displayName: string) => void;
-  setName: (name: string) => void;
-};
-
-type ModelDialogController = {
-  form: ModelDialogForm;
-  isEditing: boolean;
-  open: boolean;
-  onClose: () => void;
-  onOpenChange: (open: boolean) => void;
-  onSubmit: () => Promise<void>;
-};
-
-function useModelDialogForm(
-  editingModel: Model | null,
-  isOpen: boolean,
-): ModelDialogForm {
+/** Adds a model, or changes the one that is being edited. */
+export function AddModelDialog() {
+  const editing = useAssetStore((state) => state.editingModel);
+  const adding = useAssetStore((state) => state.isAddModelDialogOpen);
+  const setAdding = useAssetStore((state) => state.setAddModelDialogOpen);
+  const setEditing = useAssetStore((state) => state.setEditingModel);
+  const addModel = useAssetStore((state) => state.addModel);
+  const updateModel = useAssetStore((state) => state.updateModel);
   const [name, setName] = useState("");
   const [displayName, setDisplayName] = useState("");
-  const reset = () => {
-    setName("");
-    setDisplayName("");
-  };
+  const open = adding || editing !== null;
+  const canSubmit = name.trim().length > 0;
 
   useEffect(() => {
-    if (!isOpen) return;
-    if (!editingModel) {
-      reset();
-      return;
+    if (!open) return;
+    setName(editing?.name ?? "");
+    setDisplayName(editing?.display_name ?? "");
+  }, [editing, open]);
+
+  const close = () => {
+    setAdding(false);
+    setEditing(null);
+  };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!canSubmit) return;
+
+    try {
+      if (editing) {
+        await updateModel(editing.id, name.trim(), displayName.trim() || undefined);
+      } else {
+        await addModel(name.trim(), displayName.trim() || undefined);
+      }
+      close();
+    } catch {
+      // The store owns the visible error message.
     }
-    setName(editingModel.name);
-    setDisplayName(editingModel.display_name || "");
-  }, [editingModel, isOpen]);
-
-  return {
-    canSubmit: name.trim().length > 0,
-    displayName,
-    name,
-    reset,
-    setDisplayName,
-    setName,
-  };
-}
-
-function useModelDialogController(): ModelDialogController {
-  const store = useAssetStore();
-  const isEditing = store.editingModel !== null;
-  const open = store.isAddModelDialogOpen || isEditing;
-  const form = useModelDialogForm(store.editingModel, open);
-  const onClose = () => {
-    store.setAddModelDialogOpen(false);
-    store.setEditingModel(null);
-    form.reset();
-  };
-  const onSubmit = async () => {
-    if (!form.canSubmit) return;
-    if (store.editingModel) {
-      await store.updateModel(
-        store.editingModel.id,
-        form.name.trim(),
-        form.displayName.trim() || undefined,
-      );
-    } else {
-      await store.addModel(form.name.trim(), form.displayName.trim() || undefined);
-    }
-    onClose();
   };
 
-  return {
-    form,
-    isEditing,
-    open,
-    onClose,
-    onOpenChange: (nextOpen) => {
-      if (!nextOpen) onClose();
-    },
-    onSubmit,
-  };
-}
-
-function ModelDialogFields({ form }: { form: ModelDialogForm }) {
   return (
-    <div className="space-y-4 py-4">
-      <FormField
-        variant="dialog"
-        label={
-          <>
-            模型名稱 <span className="text-destructive">*</span>
-          </>
-        }
-      >
-        <Input
-          value={form.name}
-          onChange={(event) => form.setName(event.target.value)}
-          placeholder="例：桔子"
-        />
-      </FormField>
-      <FormField variant="dialog" label="顯示名稱">
-        <Input
-          value={form.displayName}
-          onChange={(event) => form.setDisplayName(event.target.value)}
-          placeholder="例：桔子 (Kitsune)"
-        />
-        <p className="text-xs text-muted-foreground">
-          可選，用於在介面中顯示更易讀的名稱
-        </p>
-      </FormField>
-    </div>
-  );
-}
-
-function ModelDialogFooter({
-  form,
-  isEditing,
-  onClose,
-  onSubmit,
-}: Pick<ModelDialogController, "form" | "isEditing" | "onClose" | "onSubmit">) {
-  return (
-    <DialogActionBar layout="inset">
-      <Button type="button" variant="outline" onClick={onClose}>
-        取消
-      </Button>
-      <Button type="button" onClick={() => void onSubmit()} disabled={!form.canSubmit}>
-        {isEditing ? "儲存模型" : "新增模型"}
-      </Button>
-    </DialogActionBar>
-  );
-}
-
-function AddModelDialogLayout(props: ModelDialogController) {
-  return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent className="sm:max-w-[400px]">
-        <DialogHeader>
-          <DialogTitle>{props.isEditing ? "編輯模型" : "新增模型"}</DialogTitle>
-          <DialogDescription>添加新的 VRChat 模型到篩選清單</DialogDescription>
-        </DialogHeader>
-        <ModelDialogFields form={props.form} />
-        <ModelDialogFooter
-          form={props.form}
-          isEditing={props.isEditing}
-          onClose={props.onClose}
-          onSubmit={props.onSubmit}
-        />
+    <Dialog open={open} onOpenChange={(next) => !next && close()}>
+      <DialogContent className="max-w-[480px]">
+        <form className="flex min-h-0 flex-col" onSubmit={(event) => void submit(event)}>
+          <DialogHeader>
+            <DialogTitle>{editing ? "編輯模型" : "新增模型"}</DialogTitle>
+          </DialogHeader>
+          <DialogBody className="space-y-5">
+            <FormField label="名稱">
+              <Input
+                value={name}
+                required
+                placeholder="Kitsune"
+                onChange={(event) => setName(event.target.value)}
+              />
+            </FormField>
+            <FormField label="顯示成別的名稱（可以不填）">
+              <Input
+                value={displayName}
+                placeholder="桔子"
+                onChange={(event) => setDisplayName(event.target.value)}
+              />
+            </FormField>
+          </DialogBody>
+          <DialogFooter>
+            <Button variant="quiet" onClick={close}>
+              取消
+            </Button>
+            <Button type="submit" disabled={!canSubmit}>
+              {editing ? "儲存" : "新增"}
+            </Button>
+          </DialogFooter>
+        </form>
       </DialogContent>
     </Dialog>
   );
-}
-
-export function AddModelDialog() {
-  return <AddModelDialogLayout {...useModelDialogController()} />;
 }

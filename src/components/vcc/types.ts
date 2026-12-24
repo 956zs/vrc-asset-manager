@@ -38,11 +38,11 @@ export type BackendVccProjectSnapshot = {
 
 export type PackageFilter = "all" | "installed" | "available" | "missing";
 
-export const packageFilters: Array<{ value: PackageFilter; label: string }> = [
-  { value: "all", label: "全部" },
+export const packageFilters: readonly { value: PackageFilter; label: string }[] = [
   { value: "installed", label: "已安裝" },
-  { value: "available", label: "未安裝" },
-  { value: "missing", label: "缺失" },
+  { value: "missing", label: "缺少" },
+  { value: "available", label: "沒安裝" },
+  { value: "all", label: "全部" },
 ];
 
 export const toSnapshot = (
@@ -79,45 +79,41 @@ export const toRepository = (repository: BackendVccRepository): VccRepository =>
   updated_at: repository.updatedAt,
 });
 
-export const getPackageCounts = (packages: VccPackage[]) => {
-  let installedCount = 0;
-  let availableCount = 0;
-  let missingCount = 0;
+const isMissing = (item: VccPackage) => Boolean(item.requested_version) && !item.installed;
 
-  for (const packageInfo of packages) {
-    if (packageInfo.installed) {
-      installedCount += 1;
-    }
-    if (packageInfo.available) {
-      availableCount += 1;
-    }
-    if (packageInfo.requested_version && !packageInfo.installed) {
-      missingCount += 1;
-    }
-  }
-
-  return { installedCount, availableCount, missingCount };
+const filterRules: Record<PackageFilter, (item: VccPackage) => boolean> = {
+  all: () => true,
+  installed: (item) => item.installed,
+  available: (item) => !item.installed && item.available,
+  missing: isMissing,
 };
 
-export const filterPackages = (
-  packages: VccPackage[],
-  packageFilter: PackageFilter,
-) => {
-  if (packageFilter === "installed") {
-    return packages.filter((packageInfo) => packageInfo.installed);
+export const filterPackages = (packages: readonly VccPackage[], filter: PackageFilter) =>
+  packages.filter(filterRules[filter]);
+
+export const packageName = (item: VccPackage) => item.display_name || item.package_id;
+
+/** Version numbers as VPM writes them: the numbers count, a pre-release comes before its release. */
+export function isNewerVersion(candidate: string | null, current: string | null) {
+  if (!candidate || !current) return false;
+  const [left, right] = [candidate, current].map((version) => {
+    const [numbers, prerelease = ""] = version.replace(/\+.*$/, "").split(/-(.*)/);
+    return { numbers: numbers.split(".").map(Number), prerelease };
+  });
+  if ([...left.numbers, ...right.numbers].some(Number.isNaN)) return false;
+
+  for (let index = 0; index < Math.max(left.numbers.length, right.numbers.length); index += 1) {
+    const difference = (left.numbers[index] ?? 0) - (right.numbers[index] ?? 0);
+    if (difference !== 0) return difference > 0;
   }
-  if (packageFilter === "available") {
-    return packages.filter(
-      (packageInfo) => !packageInfo.installed && packageInfo.available,
-    );
+  if (left.prerelease === right.prerelease || left.prerelease === "") {
+    return left.prerelease !== right.prerelease;
   }
-  if (packageFilter === "missing") {
-    return packages.filter(
-      (packageInfo) => Boolean(packageInfo.requested_version) && !packageInfo.installed,
-    );
-  }
-  return packages;
-};
+  return (
+    right.prerelease !== "" &&
+    left.prerelease.localeCompare(right.prerelease, "en", { numeric: true }) > 0
+  );
+}
 
 export const isProtectedRepository = (repository: VccRepository) =>
   repository.url.includes("packages.vrchat.com");

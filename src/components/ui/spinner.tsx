@@ -1,15 +1,13 @@
-import { Loader2 } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import type { ComponentProps } from "react";
 
 import { cn } from "@/lib/utils";
 
-type SpinnerProps = ComponentProps<typeof Loader2>;
-
-function Spinner({ className, ...props }: SpinnerProps) {
+function Spinner({ className, ...props }: ComponentProps<typeof LoaderCircle>) {
   return (
-    <Loader2
+    <LoaderCircle
       aria-hidden="true"
-      className={cn("h-4 w-4 animate-spin", className)}
+      className={cn("size-4 animate-spin", className)}
       {...props}
     />
   );

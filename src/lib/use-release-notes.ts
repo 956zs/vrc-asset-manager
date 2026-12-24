@@ -45,8 +45,6 @@ async function resolveAppVersion() {
 }
 
 type ReleaseNotesController = {
-  currentVersion: string;
-  lastSeenVersion: string | null;
   notes: ReleaseNote[];
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -56,9 +54,6 @@ type ReleaseNotesController = {
 
 export function useReleaseNotesController(): ReleaseNotesController {
   const [currentVersion, setCurrentVersion] = useState(getLatestReleaseNotesVersion());
-  const [lastSeenVersion, setLastSeenVersion] = useState<string | null>(() =>
-    readLastSeenVersion(),
-  );
   const [notes, setNotes] = useState<ReleaseNote[]>([]);
   const [open, setOpen] = useState(false);
 
@@ -71,7 +66,6 @@ export function useReleaseNotesController(): ReleaseNotesController {
       const seenVersion = readLastSeenVersion();
       const unseenNotes = getUnseenReleaseNotes(resolvedVersion, seenVersion);
       setCurrentVersion(resolvedVersion);
-      setLastSeenVersion(seenVersion);
       setNotes(unseenNotes);
       setOpen(unseenNotes.length > 0);
     });
@@ -83,7 +77,6 @@ export function useReleaseNotesController(): ReleaseNotesController {
 
   const onAcknowledge = useCallback(() => {
     writeLastSeenVersion(currentVersion);
-    setLastSeenVersion(currentVersion);
     setOpen(false);
   }, [currentVersion]);
 
@@ -96,8 +89,6 @@ export function useReleaseNotesController(): ReleaseNotesController {
   }, [currentVersion]);
 
   return {
-    currentVersion,
-    lastSeenVersion,
     notes,
     open,
     onOpenChange: setOpen,
