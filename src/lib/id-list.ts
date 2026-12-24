@@ -39,3 +39,14 @@ export const sameIds = (left: number[], right: number[]) => {
 
   return true;
 };
+
+/** The same ids with one of them at another place; the place is kept inside the list. */
+export function moveId(ids: readonly number[], id: number, index: number): number[] {
+  if (!ids.includes(id)) {
+    return [...ids];
+  }
+
+  const rest = ids.filter((current) => current !== id);
+  const place = Math.min(Math.max(index, 0), rest.length);
+  return [...rest.slice(0, place), id, ...rest.slice(place)];
+}

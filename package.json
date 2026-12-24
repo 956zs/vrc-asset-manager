@@ -9,6 +9,7 @@
     "demo": "powershell -ExecutionPolicy Bypass -File scripts/demo-dev.ps1",
     "demo:linux": "bash scripts/demo-dev-linux.sh",
     "build": "tsc && vite build",
+    "test": "node --test \"src/**/*.test.ts\"",
     "preview": "vite preview",
     "hooks:install": "powershell -ExecutionPolicy Bypass -File scripts/install-git-hooks.ps1",
     "version:bump": "powershell -ExecutionPolicy Bypass -File scripts/bump-version.ps1",
