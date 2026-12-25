@@ -32,6 +32,8 @@ function ConfirmDialog({
   keepOpen = false,
   onConfirm,
 }: ConfirmDialogProps) {
+  const focusedBefore = React.useRef<Element | null>(null);
+
   return (
     <AlertDialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       {trigger && (
@@ -45,6 +47,15 @@ function ConfirmDialog({
         <AlertDialogPrimitive.Content
           data-slot="alert-dialog-content"
           className={cn(surfaceClassName, "z-[60] max-w-[520px] p-8")}
+          onOpenAutoFocus={() => {
+            focusedBefore.current = document.activeElement;
+          }}
+          onCloseAutoFocus={(event) => {
+            // With a trigger the focus goes back to it on its own.
+            if (trigger || !(focusedBefore.current instanceof HTMLElement)) return;
+            event.preventDefault();
+            focusedBefore.current.focus({ preventScroll: true });
+          }}
         >
           <AlertDialogPrimitive.Title className="text-title font-semibold text-balance">
             {title}
