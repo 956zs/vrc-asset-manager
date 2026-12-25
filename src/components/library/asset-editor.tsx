@@ -50,7 +50,7 @@ export function AssetEditor(props: AssetEditorProps) {
       className="flex h-full min-h-0 flex-col"
       onSubmit={(event) => {
         event.preventDefault();
-        if (draft.hasChanges && !props.saving) void draft.saveDraft();
+        if (draft.hasChanges && !props.saving) void draft.saveDraft().catch(() => undefined);
       }}
     >
       <div className="min-h-0 flex-1 space-y-7 overflow-y-auto pt-9 pr-8 pb-10 pl-(--edge) [scrollbar-gutter:stable]">
@@ -68,7 +68,7 @@ export function AssetEditor(props: AssetEditorProps) {
           shopName={draft.editedBoothShopName}
           shopUrl={draft.editedBoothShopUrl}
           fetching={draft.isFetchingProductInfo}
-          fetchFailed={false}
+          fetchFailed={draft.isProductFetchFailed}
           onBoothUrlChange={draft.setEditedBoothUrl}
           onShopNameChange={draft.setEditedBoothShopName}
           onShopUrlChange={draft.setEditedBoothShopUrl}

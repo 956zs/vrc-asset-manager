@@ -12,6 +12,7 @@ import { BatchImportDialog } from "@/components/batch-import/batch-import-dialog
 import { mergePaths, pathsAfterImport } from "@/components/batch-import/drafts";
 import { CommandPalette } from "@/components/command-palette/command-palette";
 import { FilterDialog } from "@/components/filter/filter-dialog";
+import { LeaveEditDialog } from "@/components/library/leave-edit-dialog";
 import { LibraryView } from "@/components/library/library-view";
 import { ReleaseNotesDialog } from "@/components/release-notes-dialog";
 import { SettingsDialog } from "@/components/settings/settings-dialog";
@@ -122,6 +123,7 @@ function DesktopApp() {
       <AddModelDialog />
       <AddTagDialog />
       <AssetRelatedDialog />
+      <LeaveEditDialog />
       <BatchImportDialog
         open={importOpen}
         paths={importPaths}

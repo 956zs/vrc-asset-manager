@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 import { AssetStage } from "@/components/library/asset-stage";
@@ -82,8 +82,11 @@ export function LibraryView({ onEditingChange }: { onEditingChange: (editing: bo
   const active = useMemo(() => activeFilters(filters, { models, tags }), [filters, models, tags]);
   const narrowed = active.length > 0;
   const allAssets = useAllAssets(assets, narrowed);
-  /** The filters under which the asset on screen was chosen. */
-  const chosenUnder = useRef(filters);
+  /** The asset that was on screen last, and the filters that let it through. */
+  const shown = useRef<{ assetId: number | null; filters: AssetFilters }>({
+    assetId: null,
+    filters,
+  });
   const draft = useAssetDraft({
     addModel: store.addModel,
     addTag: store.addTag,
@@ -95,7 +98,8 @@ export function LibraryView({ onEditingChange }: { onEditingChange: (editing: bo
     updateAsset: store.updateAsset,
     clearAssetEditRequest: store.clearAssetEditRequest,
   });
-  const { isEditingAsset } = draft;
+  const { hasChanges, isEditingAsset } = draft;
+  const { setUnsavedEdit } = store;
   const fits = useMemo(
     () => (asset ? fittingAccessories(asset, allAssets) : []),
     [allAssets, asset],
@@ -122,13 +126,17 @@ export function LibraryView({ onEditingChange }: { onEditingChange: (editing: bo
     selectAsset(null);
   };
 
-  // An asset that is asked for by name is shown even when the filters leave it out;
-  // new filters that leave out the asset on screen lead to the wall.
+  // An asset that is asked for by name is shown even when the filters leave it out; new filters
+  // or an edit that leave out the asset on screen lead to the wall.
   useEffect(() => {
     if (store.loading) return;
     if (selectedAssetId === null || asset) {
-      chosenUnder.current = filters;
-    } else if (narrowed && chosenUnder.current === filters) {
+      shown.current = { assetId: selectedAssetId, filters };
+    } else if (
+      narrowed &&
+      shown.current.filters === filters &&
+      shown.current.assetId !== selectedAssetId
+    ) {
       setFilters({ ...emptyFilters, sortOrder: filters.sortOrder });
     } else {
       selectAsset(null);
@@ -139,6 +147,11 @@ export function LibraryView({ onEditingChange }: { onEditingChange: (editing: bo
     if (!isEditingAsset) setStartAtLocation(false);
     onEditingChange(isEditingAsset);
   }, [isEditingAsset, onEditingChange]);
+
+  useLayoutEffect(() => {
+    setUnsavedEdit(hasChanges);
+    return () => setUnsavedEdit(false);
+  }, [hasChanges, setUnsavedEdit]);
 
   useEffect(() => {
     if (!asset || isEditingAsset) return;

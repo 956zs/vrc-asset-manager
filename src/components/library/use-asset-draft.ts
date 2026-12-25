@@ -1,23 +1,38 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
+import {
+  emptyAssetDraftValues,
+  followAsset,
+  hasDraftChanges,
+  toAssetDraftValues,
+  type AssetDraftValues,
+} from "@/components/library/draft-values";
 import {
   addEmptyRelatedLink,
   createEmptyRelatedLink,
   normalizeRelatedLinks,
   removeRelatedLink,
-  sameRelatedLinks,
   type RelatedLinkDraft,
   updateRelatedLink,
 } from "@/lib/asset-links";
 import {
   applyBoothProductInfo,
-  fetchBoothProductInfo,
   mergeBoothTagOrigins,
   mergeIds,
+  withProductInfo,
   type SuggestedBoothTagOrigins,
   type SuggestedBoothModel,
 } from "@/lib/booth-product-info";
-import { sameIds, toggleId } from "@/lib/id-list";
+import { toggleId } from "@/lib/id-list";
 import { suggestedTagColor } from "@/lib/sensitive-content";
+import { useProductFetch } from "@/lib/use-product-fetch";
 import type { Asset, Model, Tag, UpdateAssetInput } from "@/types";
 
 type UseAssetDetailDraftInput = {
@@ -32,21 +47,8 @@ type UseAssetDetailDraftInput = {
   clearAssetEditRequest: () => void;
 };
 
-type AssetDetailDraftValues = {
-  displayName: string;
-  filePath: string;
-  boothUrl: string;
-  boothShopName: string;
-  boothShopUrl: string;
-  thumbnailUrl: string;
-  note: string;
-  modelIds: number[];
-  tagIds: number[];
-  relatedLinks: RelatedLinkDraft[];
-};
-
 type AssetDetailDraftSetters = {
-  setDraftValues: (value: AssetDetailDraftValues) => void;
+  setDraftValues: Dispatch<SetStateAction<AssetDraftValues>>;
   setEditedDisplayName: (value: string) => void;
   setEditedFilePath: (value: string) => void;
   setEditedBoothUrl: (value: string) => void;
@@ -61,22 +63,15 @@ type AssetDetailDraftSetters = {
   ) => void;
 };
 
-type AssetDetailDraftState = AssetDetailDraftValues & AssetDetailDraftSetters;
+type AssetDetailDraftState = AssetDraftValues & AssetDetailDraftSetters;
 
 type DraftResetEffectsOptions = {
   asset: Asset | null;
   editingAssetRequestId: number | null;
   resetDraft: (asset?: Asset | null) => void;
+  setDraftValues: AssetDetailDraftSetters["setDraftValues"];
   setIsEditingAsset: (editing: boolean) => void;
   clearAssetEditRequest: () => void;
-};
-
-type DraftChangeTrackingOptions = {
-  asset: Asset | null;
-  isEditingAsset: boolean;
-  draftValues: AssetDetailDraftValues;
-  originalDraftValues: AssetDetailDraftValues;
-  setHasChanges: (hasChanges: boolean) => void;
 };
 
 type DraftShortcutOptions = {
@@ -99,17 +94,16 @@ type DraftEditingActionOptions = Pick<
 
 type DraftSaveOptions = {
   asset: Asset | null;
-  draftValues: AssetDetailDraftValues;
+  draftValues: AssetDraftValues;
   updateAsset: (id: number, updates: UpdateAssetInput) => Promise<void>;
-  setHasChanges: (hasChanges: boolean) => void;
   setIsEditingAsset: (editing: boolean) => void;
 };
 
 type AssetDraftDerivedState = {
-  draftValues: AssetDetailDraftValues;
+  draftValues: AssetDraftValues;
   editedModelIdSet: Set<number>;
   editedTagIdSet: Set<number>;
-  originalDraftValues: AssetDetailDraftValues;
+  originalDraftValues: AssetDraftValues;
 };
 
 type AssetDraftLifecycleOptions = Pick<
@@ -117,11 +111,9 @@ type AssetDraftLifecycleOptions = Pick<
   "asset" | "saving" | "editingAssetRequestId" | "updateAsset" | "clearAssetEditRequest"
 > & {
   draft: AssetDetailDraftState;
-  draftValues: AssetDetailDraftValues;
+  draftValues: AssetDraftValues;
   hasChanges: boolean;
   isEditingAsset: boolean;
-  originalDraftValues: AssetDetailDraftValues;
-  setHasChanges: (hasChanges: boolean) => void;
   setIsEditingAsset: (editing: boolean) => void;
 };
 
@@ -135,28 +127,12 @@ type AssetDraftResultOptions = {
   hasChanges: boolean;
   isEditingAsset: boolean;
   isFetchingProductInfo: boolean;
+  isProductFetchFailed: boolean;
   relatedLinkActions: ReturnType<typeof createRelatedLinkActions>;
   saveDraft: () => Promise<void>;
   suggestedModels: SuggestedBoothModel[];
   suggestedTags: string[];
   suggestedTagOrigins: SuggestedBoothTagOrigins;
-};
-
-type ProductInfoFetcherOptions = {
-  addSuggestedModels: (models: SuggestedBoothModel[]) => void;
-  addSuggestedTags: (tags: string[]) => void;
-  addSuggestedTagOrigins: (origins: SuggestedBoothTagOrigins) => void;
-  boothUrl: string;
-  currentModels: Model[];
-  currentTags: Tag[];
-  setDisplayName: (name: string) => void;
-  setBoothShopName: (name: string) => void;
-  setBoothShopUrl: (url: string) => void;
-  setIsFetchingProductInfo: (fetching: boolean) => void;
-  setModelIds: AssetDetailDraftSetters["setEditedModelIds"];
-  setTagIds: AssetDetailDraftSetters["setEditedTagIds"];
-  setThumbnailUrl: (url: string) => void;
-  shouldFillDisplayName: boolean;
 };
 
 type SuggestedModelActionOptions = {
@@ -171,59 +147,7 @@ type SuggestedTagActionOptions = {
   setTagIds: AssetDetailDraftSetters["setEditedTagIds"];
 };
 
-const toRelatedLinkDrafts = (asset: Asset | null): RelatedLinkDraft[] =>
-  (asset?.related_links ?? []).map((link) => ({
-    label: link.label,
-    url: link.url,
-  }));
-
-const emptyAssetDraftValues: AssetDetailDraftValues = {
-  displayName: "",
-  filePath: "",
-  boothUrl: "",
-  boothShopName: "",
-  boothShopUrl: "",
-  thumbnailUrl: "",
-  note: "",
-  modelIds: [],
-  tagIds: [],
-  relatedLinks: [],
-};
-
-function toAssetDraftValues(asset: Asset): AssetDetailDraftValues {
-  return {
-    displayName: asset.display_name || "",
-    filePath: asset.file_path,
-    boothUrl: asset.booth_url || "",
-    boothShopName: asset.booth_shop_name || "",
-    boothShopUrl: asset.booth_shop_url || "",
-    thumbnailUrl: asset.thumbnail_url || "",
-    note: asset.note || "",
-    modelIds: asset.models.map((model) => model.id),
-    tagIds: asset.tags.map((tag) => tag.id),
-    relatedLinks: toRelatedLinkDrafts(asset),
-  };
-}
-
-function hasAssetDraftChanges(
-  draft: AssetDetailDraftValues,
-  original: AssetDetailDraftValues,
-) {
-  return (
-    draft.displayName !== original.displayName ||
-    draft.filePath !== original.filePath ||
-    draft.boothUrl !== original.boothUrl ||
-    draft.boothShopName !== original.boothShopName ||
-    draft.boothShopUrl !== original.boothShopUrl ||
-    draft.thumbnailUrl !== original.thumbnailUrl ||
-    draft.note !== original.note ||
-    !sameIds(draft.modelIds, original.modelIds) ||
-    !sameIds(draft.tagIds, original.tagIds) ||
-    !sameRelatedLinks(draft.relatedLinks, original.relatedLinks)
-  );
-}
-
-function toAssetUpdateInput(draft: AssetDetailDraftValues): UpdateAssetInput {
+function toAssetUpdateInput(draft: AssetDraftValues): UpdateAssetInput {
   return {
     display_name: draft.displayName || null,
     file_path: draft.filePath,
@@ -247,12 +171,12 @@ function dialogBlocksAssetDetailShortcut() {
 }
 
 function useAssetDraftState(): AssetDetailDraftState {
-  const [draft, setDraftValues] = useState<AssetDetailDraftValues>(
+  const [draft, setDraftValues] = useState<AssetDraftValues>(
     emptyAssetDraftValues,
   );
-  const setField = <TKey extends keyof AssetDetailDraftValues>(
+  const setField = <TKey extends keyof AssetDraftValues>(
     key: TKey,
-    value: AssetDetailDraftValues[TKey],
+    value: AssetDraftValues[TKey],
   ) => setDraftValues((current) => ({ ...current, [key]: value }));
   const updateIds = (
     key: "modelIds" | "tagIds",
@@ -291,13 +215,24 @@ function useDraftResetEffects({
   asset,
   editingAssetRequestId,
   resetDraft,
+  setDraftValues,
   setIsEditingAsset,
   clearAssetEditRequest,
 }: DraftResetEffectsOptions) {
+  const shown = useRef<Asset | null>(null);
+
   useEffect(() => {
+    const before = shown.current;
+    shown.current = asset;
+    if (asset && before?.id === asset.id) {
+      setDraftValues((draft) =>
+        followAsset(draft, toAssetDraftValues(before), toAssetDraftValues(asset)),
+      );
+      return;
+    }
     resetDraft(asset);
     setIsEditingAsset(false);
-  }, [asset, resetDraft, setIsEditingAsset]);
+  }, [asset, resetDraft, setDraftValues, setIsEditingAsset]);
 
   useEffect(() => {
     if (!asset || editingAssetRequestId !== asset.id) {
@@ -310,29 +245,12 @@ function useDraftResetEffects({
   }, [asset, editingAssetRequestId, clearAssetEditRequest, resetDraft, setIsEditingAsset]);
 }
 
-function useDraftChangeTracking({
-  asset,
-  isEditingAsset,
-  draftValues,
-  originalDraftValues,
-  setHasChanges,
-}: DraftChangeTrackingOptions) {
-  useEffect(() => {
-    setHasChanges(
-      Boolean(
-        asset &&
-          isEditingAsset &&
-          hasAssetDraftChanges(draftValues, originalDraftValues),
-      ),
-    );
-  }, [asset, isEditingAsset, draftValues, originalDraftValues, setHasChanges]);
-}
-
 function handleAssetDraftShortcut(
   event: KeyboardEvent,
   options: Omit<DraftShortcutOptions, "isEditingAsset">,
 ) {
-  if (event.repeat || dialogBlocksAssetDetailShortcut()) {
+  // A menu or a question that Escape has just closed is gone by now.
+  if (event.defaultPrevented || event.repeat || dialogBlocksAssetDetailShortcut()) {
     return;
   }
 
@@ -386,8 +304,7 @@ function useAssetDetailDraftShortcuts({
 
 function useAssetDraftReset(
   asset: Asset | null,
-  setDraftValues: (value: AssetDetailDraftValues) => void,
-  setHasChanges: (hasChanges: boolean) => void,
+  setDraftValues: AssetDetailDraftSetters["setDraftValues"],
 ) {
   return useCallback(
     (current: Asset | null = asset) => {
@@ -395,9 +312,8 @@ function useAssetDraftReset(
         return;
       }
       setDraftValues(toAssetDraftValues(current));
-      setHasChanges(false);
     },
-    [asset, setDraftValues, setHasChanges],
+    [asset, setDraftValues],
   );
 }
 
@@ -405,7 +321,6 @@ function useSaveAssetDraft({
   asset,
   draftValues,
   updateAsset,
-  setHasChanges,
   setIsEditingAsset,
 }: DraftSaveOptions) {
   return useCallback(async () => {
@@ -413,9 +328,8 @@ function useSaveAssetDraft({
       return;
     }
     await updateAsset(asset.id, toAssetUpdateInput(draftValues));
-    setHasChanges(false);
     setIsEditingAsset(false);
-  }, [asset, draftValues, updateAsset, setHasChanges, setIsEditingAsset]);
+  }, [asset, draftValues, updateAsset, setIsEditingAsset]);
 }
 
 function createDraftEditingActions({
@@ -456,61 +370,6 @@ function createRelatedLinkActions(
     createFirstRelatedLink: () => setEditedRelatedLinks([createEmptyRelatedLink()]),
     removeRelatedLink: (index: number) =>
       setEditedRelatedLinks((current) => removeRelatedLink(current, index)),
-  };
-}
-
-function createProductInfoFetcher({
-  addSuggestedModels,
-  addSuggestedTags,
-  addSuggestedTagOrigins,
-  boothUrl,
-  currentModels,
-  currentTags,
-  setDisplayName,
-  setBoothShopName,
-  setBoothShopUrl,
-  setIsFetchingProductInfo,
-  setModelIds,
-  setTagIds,
-  setThumbnailUrl,
-  shouldFillDisplayName,
-}: ProductInfoFetcherOptions) {
-  return async () => {
-    if (!boothUrl.trim()) {
-      return;
-    }
-    setIsFetchingProductInfo(true);
-    try {
-      const info = await fetchBoothProductInfo(boothUrl);
-
-      if (!info) {
-        return;
-      }
-
-      if (info.thumbnailUrl) {
-        setThumbnailUrl(info.thumbnailUrl);
-      }
-      if (info.shopName) {
-        setBoothShopName(info.shopName);
-      }
-      if (info.shopUrl) {
-        setBoothShopUrl(info.shopUrl);
-      }
-      if (shouldFillDisplayName && info.title) {
-        setDisplayName(info.title);
-      }
-
-      const applied = applyBoothProductInfo(info, currentModels, currentTags);
-      setModelIds((current) => mergeIds(current, applied.matchedModelIds));
-      setTagIds((current) => mergeIds(current, applied.matchedTagIds));
-      addSuggestedModels(applied.suggestedModels);
-      addSuggestedTags(applied.suggestedTags);
-      addSuggestedTagOrigins(applied.suggestedTagOrigins);
-    } catch (error) {
-      console.warn("Failed to fetch BOOTH product info", error);
-    } finally {
-      setIsFetchingProductInfo(false);
-    }
   };
 }
 
@@ -588,16 +447,13 @@ function useAssetDraftLifecycle({
   draftValues,
   hasChanges,
   isEditingAsset,
-  originalDraftValues,
-  setHasChanges,
   setIsEditingAsset,
 }: AssetDraftLifecycleOptions) {
-  const resetDraft = useAssetDraftReset(asset, draft.setDraftValues, setHasChanges);
+  const resetDraft = useAssetDraftReset(asset, draft.setDraftValues);
   const saveDraft = useSaveAssetDraft({
     asset,
     draftValues,
     updateAsset,
-    setHasChanges,
     setIsEditingAsset,
   });
 
@@ -605,15 +461,9 @@ function useAssetDraftLifecycle({
     asset,
     editingAssetRequestId,
     resetDraft,
+    setDraftValues: draft.setDraftValues,
     setIsEditingAsset,
     clearAssetEditRequest,
-  });
-  useDraftChangeTracking({
-    asset,
-    isEditingAsset,
-    draftValues,
-    originalDraftValues,
-    setHasChanges,
   });
   useAssetDetailDraftShortcuts({
     asset,
@@ -638,6 +488,7 @@ function createAssetDetailDraftResult({
   hasChanges,
   isEditingAsset,
   isFetchingProductInfo,
+  isProductFetchFailed,
   relatedLinkActions,
   saveDraft,
   suggestedModels,
@@ -660,6 +511,7 @@ function createAssetDetailDraftResult({
     editedTagIdSet: derived.editedTagIdSet,
     hasChanges,
     isFetchingProductInfo,
+    isProductFetchFailed,
     setEditedDisplayName: draft.setEditedDisplayName,
     setEditedFilePath: draft.setEditedFilePath,
     setEditedBoothUrl: draft.setEditedBoothUrl,
@@ -693,20 +545,25 @@ export function useAssetDraft({
   clearAssetEditRequest,
 }: UseAssetDetailDraftInput) {
   const [isEditingAsset, setIsEditingAsset] = useState(false);
-  const [hasChanges, setHasChanges] = useState(false);
-  const [isFetchingProductInfo, setIsFetchingProductInfo] = useState(false);
+  const product = useProductFetch();
+  const { forget: forgetProduct } = product;
   const [suggestedModels, setSuggestedModels] = useState<SuggestedBoothModel[]>([]);
   const [suggestedTags, setSuggestedTags] = useState<string[]>([]);
   const [suggestedTagOrigins, setSuggestedTagOrigins] =
     useState<SuggestedBoothTagOrigins>({});
   const draft = useAssetDraftState();
   const derived = useAssetDraftDerivedState(asset, draft);
+  const hasChanges =
+    asset !== null &&
+    isEditingAsset &&
+    hasDraftChanges(derived.draftValues, derived.originalDraftValues);
 
   useEffect(() => {
     setSuggestedModels([]);
     setSuggestedTags([]);
     setSuggestedTagOrigins({});
   }, [asset?.id]);
+  useEffect(() => forgetProduct, [asset?.id, forgetProduct, isEditingAsset]);
 
   const { resetDraft, saveDraft } = useAssetDraftLifecycle({
     asset,
@@ -718,8 +575,6 @@ export function useAssetDraft({
     draftValues: derived.draftValues,
     hasChanges,
     isEditingAsset,
-    originalDraftValues: derived.originalDraftValues,
-    setHasChanges,
     setIsEditingAsset,
   });
   const editingActions = createDraftEditingActions({
@@ -782,22 +637,18 @@ export function useAssetDraft({
         return next;
       });
     };
-  const fetchProductInfo = createProductInfoFetcher({
-    addSuggestedModels,
-    addSuggestedTags,
-    addSuggestedTagOrigins,
-    boothUrl: draft.boothUrl,
-    currentModels: models,
-    currentTags: tags,
-    setDisplayName: draft.setEditedDisplayName,
-    setBoothShopName: draft.setEditedBoothShopName,
-    setBoothShopUrl: draft.setEditedBoothShopUrl,
-    setIsFetchingProductInfo,
-    setModelIds: draft.setEditedModelIds,
-    setTagIds: draft.setEditedTagIds,
-    setThumbnailUrl: draft.setEditedThumbnailUrl,
-    shouldFillDisplayName: draft.displayName.trim().length === 0,
-  });
+  const fetchProductInfo = () =>
+    product.fetchProduct(draft.boothUrl, (info) => {
+      const applied = applyBoothProductInfo(info, models, tags);
+      draft.setDraftValues((current) => ({
+        ...withProductInfo(current, info),
+        modelIds: mergeIds(current.modelIds, applied.matchedModelIds),
+        tagIds: mergeIds(current.tagIds, applied.matchedTagIds),
+      }));
+      addSuggestedModels(applied.suggestedModels);
+      addSuggestedTags(applied.suggestedTags);
+      addSuggestedTagOrigins(applied.suggestedTagOrigins);
+    });
   const addSuggestedModel = createSuggestedModelAction({
     addModel,
     removeSuggestedModel,
@@ -812,13 +663,20 @@ export function useAssetDraft({
   return createAssetDetailDraftResult({
     addSuggestedModel,
     addSuggestedTag,
-    draft,
+    draft: {
+      ...draft,
+      setEditedBoothUrl: (boothUrl) => {
+        forgetProduct();
+        draft.setEditedBoothUrl(boothUrl);
+      },
+    },
     derived,
     editingActions,
     fetchProductInfo,
     hasChanges,
     isEditingAsset,
-    isFetchingProductInfo,
+    isFetchingProductInfo: product.state === "loading",
+    isProductFetchFailed: product.state === "failed",
     saveDraft,
     relatedLinkActions,
     suggestedModels,
