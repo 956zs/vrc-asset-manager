@@ -256,6 +256,21 @@ fn latest_version(versions: &serde_json::Map<String, Value>) -> Option<String> {
         .cloned()
 }
 
+/// Package names come from other people's lists and become folder names below `Packages`,
+/// so only plain names count.
+fn is_plain_package_id(package_id: &str) -> bool {
+    (1..=214).contains(&package_id.len())
+        && !package_id.starts_with('.')
+        && !package_id.ends_with('.')
+        && package_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn package_dir(packages_dir: &Path, package_id: &str) -> Option<PathBuf> {
+    is_plain_package_id(package_id).then(|| packages_dir.join(package_id))
+}
+
 fn packages_from_repository_manifest(
     source_name: &str,
     manifest: &Value,
@@ -268,6 +283,7 @@ fn packages_from_repository_manifest(
 
     Ok(packages
         .iter()
+        .filter(|(package_id, _)| is_plain_package_id(package_id))
         .filter_map(|(package_id, package)| {
             let versions = package.get("versions").and_then(Value::as_object)?;
             let latest = latest_version(versions)?;
@@ -408,7 +424,7 @@ fn read_repository_catalog(repositories: &[VccRepository]) -> Vec<VccPackage> {
 }
 
 fn read_package_json(packages_dir: &Path, package_id: &str) -> Option<Value> {
-    let package_json_path = packages_dir.join(package_id).join("package.json");
+    let package_json_path = package_dir(packages_dir, package_id)?.join("package.json");
     read_json_if_exists(&package_json_path).ok().flatten()
 }
 
@@ -430,6 +446,10 @@ fn merge_vpm_dependencies(
     dependencies: &Map<String, Value>,
 ) {
     for (package_id, dependency) in dependencies {
+        if !is_plain_package_id(package_id) {
+            continue;
+        }
+
         packages
             .entry(package_id.clone())
             .and_modify(|package| {
@@ -457,7 +477,8 @@ fn merge_unity_dependencies(
     dependencies: &Map<String, Value>,
 ) {
     for (package_id, dependency) in dependencies {
-        if !packages.contains_key(package_id) && !packages_dir.join(package_id).is_dir() {
+        let installed = package_dir(packages_dir, package_id).is_some_and(|path| path.is_dir());
+        if !packages.contains_key(package_id) && !installed {
             continue;
         }
 
@@ -484,7 +505,8 @@ fn apply_installed_package_state(packages_dir: &Path, package: &mut VccPackage) 
         package.installed = true;
         package.available = true;
     } else {
-        package.installed = packages_dir.join(&package.package_id).is_dir();
+        package.installed =
+            package_dir(packages_dir, &package.package_id).is_some_and(|path| path.is_dir());
     }
 }
 
@@ -701,3 +723,7 @@ pub fn scan_vcc_projects(db: State<'_, DbState>) -> CommandResult<Vec<VccProject
     let conn = connection(&db)?;
     snapshot_vcc_projects(&conn)
 }
+
+#[cfg(test)]
+#[path = "vcc_tests.rs"]
+mod tests;
