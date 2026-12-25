@@ -46,7 +46,8 @@ function Resolve-Gh {
 }
 
 function Read-Json($Path) {
-  return Get-Content $Path -Raw | ConvertFrom-Json
+  # Windows PowerShell reads a file without a BOM in the code page of the system.
+  return Get-Content $Path -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 
 function Write-JsonNoBom($Path, $Value) {

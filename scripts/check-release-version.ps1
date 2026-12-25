@@ -20,7 +20,8 @@ function Read-Json($Path) {
     Fail "File was not found: $Path"
   }
 
-  return Get-Content $Path -Raw | ConvertFrom-Json
+  # Windows PowerShell reads a file without a BOM in the code page of the system.
+  return Get-Content $Path -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 
 function Assert-Version($Name, $Actual, $Expected) {
