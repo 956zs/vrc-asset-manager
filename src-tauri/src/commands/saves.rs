@@ -14,7 +14,10 @@ use std::{
 use tauri::State;
 
 use super::assets::{require_folder_name, LIBRARY_SETTINGS_ID};
-use super::vcc::{discover_vcc_repository_sources, snapshot_vcc_projects, RepositorySource};
+use super::vcc::{
+    discover_vcc_repository_sources, list_vcc_projects, list_vcc_repositories,
+    snapshot_vcc_projects, RepositorySource,
+};
 use super::{connection, db_error, CommandResult};
 
 const SAVE_SCHEMA_VERSION: u32 = 1;
@@ -469,7 +472,8 @@ fn build_archive(conn: &Connection) -> CommandResult<SaveArchive> {
         asset_links: archive_rows(conn, EXPORT_ASSET_LINKS_SQL, asset_link_from_row)?,
         vcc_projects: archive_rows(conn, EXPORT_VCC_PROJECTS_SQL, vcc_project_from_row)?,
         vcc_repositories: archive_rows(conn, EXPORT_VCC_REPOSITORIES_SQL, vcc_repository_from_row)?,
-        vcc_project_snapshots: snapshot_vcc_projects(conn)?,
+        // Filled in afterwards, without the database.
+        vcc_project_snapshots: Vec::new(),
         library_settings: export_library_settings(conn)?,
     })
 }
@@ -845,8 +849,15 @@ pub fn export_save(path: String, db: State<'_, DbState>) -> CommandResult<SaveSu
         fs::create_dir_all(parent).map_err(db_error)?;
     }
 
-    let conn = connection(&db)?;
-    let archive = build_archive(&conn)?;
+    let (mut archive, projects, repositories) = {
+        let conn = connection(&db)?;
+        (
+            build_archive(&conn)?,
+            list_vcc_projects(&conn).map_err(db_error)?,
+            list_vcc_repositories(&conn).map_err(db_error)?,
+        )
+    };
+    archive.vcc_project_snapshots = snapshot_vcc_projects(projects, &repositories, false);
     let json = serde_json::to_string_pretty(&archive).map_err(db_error)?;
     write_whole_file(save_path, &json)?;
     let vcc_backup = export_vcc_backup_bundle(save_path, &archive)?;

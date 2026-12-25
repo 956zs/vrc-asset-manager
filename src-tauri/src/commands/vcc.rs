@@ -1,5 +1,5 @@
 use crate::{
-    db::DbState,
+    db::{DbState, VCC_CURATED_URL, VCC_OFFICIAL_URL},
     types::{
         AddVccProjectInput, AddVccRepositoryInput, VccPackage, VccProject, VccProjectSnapshot,
         VccRepository,
@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use std::{
     cmp::Ordering,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
     time::Duration,
@@ -20,6 +20,9 @@ use tauri::State;
 use super::{
     connection, db_error, normalize_optional, require_trimmed, CommandResult, HTTP_USER_AGENT,
 };
+
+/// After this time a list that VCC has downloaded may miss new versions.
+const CACHED_LIST_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct RepositorySource {
@@ -128,13 +131,16 @@ fn repository_name_from_url(url: &str) -> String {
         .to_string()
 }
 
+/// VCC writes down where the lists of VRChat come from today, not the address they are known by.
 fn normalize_repository_url(url: &str) -> Option<String> {
-    let url = url.trim();
-    if url.is_empty() {
-        return None;
+    match url.trim() {
+        "" => None,
+        "https://vrchat.github.io/packages/index.json" => Some(VCC_OFFICIAL_URL.to_string()),
+        "https://vrchat-community.github.io/vpm-listing-curated/index.json" => {
+            Some(VCC_CURATED_URL.to_string())
+        }
+        url => Some(url.to_string()),
     }
-
-    Some(url.to_string())
 }
 
 fn repository_root(manifest: &Value) -> &Value {
@@ -243,18 +249,37 @@ fn compare_versions(a: &str, b: &str) -> Ordering {
         }
     }
 
-    match (a.contains('-'), b.contains('-')) {
-        (false, true) => Ordering::Greater,
-        (true, false) => Ordering::Less,
-        _ => a.cmp(b),
+    match (prerelease(a), prerelease(b)) {
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (left, right) => {
+            compare_prereleases(left.unwrap_or(""), right.unwrap_or("")).then_with(|| a.cmp(b))
+        }
     }
 }
 
-fn latest_version(versions: &serde_json::Map<String, Value>) -> Option<String> {
-    versions
-        .keys()
-        .max_by(|left, right| compare_versions(left, right))
-        .cloned()
+fn prerelease(version: &str) -> Option<&str> {
+    let version = version.split('+').next().unwrap_or(version);
+    version.split_once('-').map(|(_, prerelease)| prerelease)
+}
+
+/// Part by part, so that `beta.10` comes after `beta.2`; the longer one wins when all else is equal.
+fn compare_prereleases(a: &str, b: &str) -> Ordering {
+    a.split('.')
+        .zip(b.split('.'))
+        .map(|(left, right)| compare_version_segment(left, right))
+        .find(|ordering| *ordering != Ordering::Equal)
+        .unwrap_or_else(|| a.split('.').count().cmp(&b.split('.').count()))
+}
+
+/// The version to offer: a beta only counts where nothing has been released.
+fn newest_version<'a>(versions: impl Iterator<Item = &'a String>) -> Option<&'a String> {
+    versions.max_by(|left, right| {
+        prerelease(left)
+            .is_none()
+            .cmp(&prerelease(right).is_none())
+            .then_with(|| compare_versions(left, right))
+    })
 }
 
 /// Package names come from other people's lists and become folder names below `Packages`,
@@ -287,7 +312,7 @@ fn packages_from_repository_manifest(
         .filter(|(package_id, _)| is_plain_package_id(package_id))
         .filter_map(|(package_id, package)| {
             let versions = package.get("versions").and_then(Value::as_object)?;
-            let latest = latest_version(versions)?;
+            let latest = newest_version(versions.keys())?.clone();
             let latest_manifest = versions.get(&latest).unwrap_or(package);
 
             Some(VccPackage {
@@ -305,7 +330,7 @@ fn packages_from_repository_manifest(
         .collect())
 }
 
-fn read_repository_source_packages(source: &RepositorySource) -> Result<Vec<VccPackage>, String> {
+fn download_repository_packages(source: &RepositorySource) -> Result<Vec<VccPackage>, String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
         .user_agent(HTTP_USER_AGENT)
@@ -333,17 +358,12 @@ fn merge_catalog_package(packages: &mut BTreeMap<String, VccPackage>, package: V
     packages
         .entry(package.package_id.clone())
         .and_modify(|current| {
-            match (&current.latest_version, &package.latest_version) {
-                (Some(current_version), Some(next_version))
-                    if compare_versions(next_version, current_version) == Ordering::Greater =>
-                {
-                    current.latest_version = package.latest_version.clone();
-                }
-                (None, Some(_)) => {
-                    current.latest_version = package.latest_version.clone();
-                }
-                _ => {}
-            }
+            current.latest_version = newest_version(
+                [&current.latest_version, &package.latest_version]
+                    .into_iter()
+                    .flatten(),
+            )
+            .cloned();
             if current.display_name.is_none() {
                 current.display_name = package.display_name.clone();
             }
@@ -355,20 +375,26 @@ fn merge_catalog_package(packages: &mut BTreeMap<String, VccPackage>, package: V
         .or_insert(package);
 }
 
-fn read_cached_repository_catalog(
-    allowed_urls: &BTreeSet<String>,
-) -> (Vec<VccPackage>, BTreeSet<String>) {
-    let mut packages = BTreeMap::new();
-    let mut cached_urls = BTreeSet::new();
+/// What the sources offer, and the names of those that could not be read.
+#[derive(Debug, Default)]
+struct RepositoryCatalog {
+    packages: Vec<VccPackage>,
+    failed_sources: Vec<String>,
+}
+
+struct CachedRepository {
+    packages: Vec<VccPackage>,
+    fresh: bool,
+}
+
+/// The lists that VCC has downloaded itself, by their address.
+fn read_cached_repositories(sources: &[RepositorySource]) -> BTreeMap<String, CachedRepository> {
+    let mut cached = BTreeMap::new();
     let Some(repos_dir) = vcc_app_data_dir().map(|path| path.join("Repos")) else {
-        return (Vec::new(), cached_urls);
+        return cached;
     };
 
-    let Ok(entries) = fs::read_dir(repos_dir) else {
-        return (Vec::new(), cached_urls);
-    };
-
-    for entry in entries.flatten() {
+    for entry in fs::read_dir(repos_dir).into_iter().flatten().flatten() {
         let path = entry.path();
         if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
             continue;
@@ -380,48 +406,77 @@ fn read_cached_repository_catalog(
         let Some(source) = repository_source_from_value(&manifest) else {
             continue;
         };
-        if !allowed_urls.contains(&source.url) {
+        if !sources.iter().any(|known| known.url == source.url) {
             continue;
         }
-        let source_name = source.name;
 
-        if let Ok(repository_packages) = packages_from_repository_manifest(&source_name, &manifest)
-        {
-            cached_urls.insert(source.url);
-            for package in repository_packages {
-                merge_catalog_package(&mut packages, package);
-            }
+        if let Ok(packages) = packages_from_repository_manifest(&source.name, &manifest) {
+            let age = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|modified| modified.elapsed().ok());
+            let fresh = age.is_some_and(|age| age < CACHED_LIST_LIFETIME);
+            cached.insert(source.url, CachedRepository { packages, fresh });
         }
     }
 
-    (packages.into_values().collect(), cached_urls)
+    cached
 }
 
-fn read_repository_catalog(repositories: &[VccRepository]) -> Vec<VccPackage> {
-    let mut packages = BTreeMap::new();
+/// Lists that VCC has read lately are taken from there, all others are downloaded at the same time.
+/// Without `online` only the lists of VCC count, whatever their age.
+fn read_repository_catalog(repositories: &[VccRepository], online: bool) -> RepositoryCatalog {
     let mut sources = BTreeMap::new();
-
     for repository in repositories {
         push_repository_source(&mut sources, repository_to_source(repository));
     }
-    let allowed_urls = sources.keys().cloned().collect::<BTreeSet<_>>();
-    let (cached_packages, cached_urls) = read_cached_repository_catalog(&allowed_urls);
-    for package in cached_packages {
+    let sources = sources.into_values().collect::<Vec<_>>();
+    let mut cached = read_cached_repositories(&sources);
+    let outdated = sources
+        .iter()
+        .filter(|source| online && !cached.get(&source.url).is_some_and(|list| list.fresh))
+        .collect::<Vec<_>>();
+    let mut catalog = RepositoryCatalog::default();
+    let mut packages = BTreeMap::new();
+
+    for (source, downloaded) in download_all(&outdated) {
+        match downloaded {
+            Ok(downloaded) => {
+                cached.insert(
+                    source.url.clone(),
+                    CachedRepository {
+                        packages: downloaded,
+                        fresh: true,
+                    },
+                );
+            }
+            Err(_) => catalog.failed_sources.push(source.name.clone()),
+        }
+    }
+    for package in cached.into_values().flat_map(|list| list.packages) {
         merge_catalog_package(&mut packages, package);
     }
 
-    for source in sources.into_values() {
-        if cached_urls.contains(&source.url) {
-            continue;
-        }
-        if let Ok(repository_packages) = read_repository_source_packages(&source) {
-            for package in repository_packages {
-                merge_catalog_package(&mut packages, package);
-            }
-        }
-    }
+    catalog.packages = packages.into_values().collect();
+    catalog
+}
 
-    packages.into_values().collect()
+type DownloadedPackages = Result<Vec<VccPackage>, String>;
+
+fn download_all<'a>(
+    sources: &[&'a RepositorySource],
+) -> Vec<(&'a RepositorySource, DownloadedPackages)> {
+    std::thread::scope(|scope| {
+        let downloads = sources
+            .iter()
+            .map(|source| scope.spawn(move || (*source, download_repository_packages(source))))
+            .collect::<Vec<_>>();
+        downloads
+            .into_iter()
+            .filter_map(|download| download.join().ok())
+            .collect()
+    })
 }
 
 fn read_package_json(packages_dir: &Path, package_id: &str) -> Option<Value> {
@@ -429,9 +484,12 @@ fn read_package_json(packages_dir: &Path, package_id: &str) -> Option<Value> {
     read_json_if_exists(&package_json_path).ok().flatten()
 }
 
-fn manifest_dependencies(manifest: Option<&Value>) -> Option<&Map<String, Value>> {
+fn manifest_section<'a>(
+    manifest: Option<&'a Value>,
+    section: &str,
+) -> Option<&'a Map<String, Value>> {
     manifest
-        .and_then(|value| value.get("dependencies"))
+        .and_then(|value| value.get(section))
         .and_then(Value::as_object)
 }
 
@@ -456,7 +514,8 @@ fn merge_vpm_dependencies(
             .and_modify(|package| {
                 package.display_name = string_field(dependency, &["displayName", "name"])
                     .or_else(|| package.display_name.clone());
-                package.requested_version = dependency_version(dependency);
+                package.requested_version =
+                    dependency_version(dependency).or_else(|| package.requested_version.take());
                 package.source = dependency_source(dependency).or_else(|| package.source.clone());
             })
             .or_insert(VccPackage {
@@ -511,6 +570,38 @@ fn apply_installed_package_state(packages_dir: &Path, package: &mut VccPackage) 
     }
 }
 
+/// Everything that lies in the project, also what neither the manifests nor the sources know.
+fn merge_installed_packages(packages_dir: &Path, packages: &mut BTreeMap<String, VccPackage>) {
+    let Ok(entries) = fs::read_dir(packages_dir) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        let Some(package_id) = entry.file_name().to_str().map(ToString::to_string) else {
+            continue;
+        };
+        if packages.contains_key(&package_id)
+            || read_package_json(packages_dir, &package_id).is_none()
+        {
+            continue;
+        }
+
+        packages.insert(
+            package_id.clone(),
+            VccPackage {
+                package_id,
+                display_name: None,
+                requested_version: None,
+                installed_version: None,
+                latest_version: None,
+                source: None,
+                installed: true,
+                available: false,
+            },
+        );
+    }
+}
+
 fn dependency_packages(
     project_path: &Path,
     vpm_manifest: Option<&Value>,
@@ -520,13 +611,18 @@ fn dependency_packages(
     let packages_dir = project_path.join("Packages");
     let mut packages = catalog_package_map(catalog_packages);
 
-    if let Some(dependencies) = manifest_dependencies(vpm_manifest) {
-        merge_vpm_dependencies(&mut packages, dependencies);
+    // `dependencies` holds what was asked for, often as a range. `locked` holds the exact versions
+    // that belong to the project, with everything those packages need themselves.
+    for section in ["dependencies", "locked"] {
+        if let Some(dependencies) = manifest_section(vpm_manifest, section) {
+            merge_vpm_dependencies(&mut packages, dependencies);
+        }
     }
 
-    if let Some(dependencies) = manifest_dependencies(unity_manifest) {
+    if let Some(dependencies) = manifest_section(unity_manifest, "dependencies") {
         merge_unity_dependencies(&packages_dir, &mut packages, dependencies);
     }
+    merge_installed_packages(&packages_dir, &mut packages);
 
     for package in packages.values_mut() {
         apply_installed_package_state(&packages_dir, package);
@@ -535,7 +631,8 @@ fn dependency_packages(
     packages.into_values().collect()
 }
 
-fn scan_project(project: VccProject, catalog_packages: &[VccPackage]) -> VccProjectSnapshot {
+fn scan_project(project: VccProject, catalog: &RepositoryCatalog) -> VccProjectSnapshot {
+    let failed_sources = catalog.failed_sources.clone();
     let project_path = Path::new(&project.path);
     let scanned_at = chrono_like_now();
     let vpm_manifest_path = project_path.join("Packages").join("vpm-manifest.json");
@@ -552,7 +649,7 @@ fn scan_project(project: VccProject, catalog_packages: &[VccPackage]) -> VccProj
             project_path,
             vpm_manifest.as_ref(),
             unity_manifest.as_ref(),
-            catalog_packages,
+            &catalog.packages,
         );
 
         Ok((packages, vpm_manifest, unity_manifest))
@@ -566,6 +663,7 @@ fn scan_project(project: VccProject, catalog_packages: &[VccPackage]) -> VccProj
             unity_manifest,
             scanned_at,
             scan_error: None,
+            failed_sources,
         },
         Err(error) => VccProjectSnapshot {
             project,
@@ -574,6 +672,7 @@ fn scan_project(project: VccProject, catalog_packages: &[VccPackage]) -> VccProj
             unity_manifest: None,
             scanned_at,
             scan_error: Some(error),
+            failed_sources,
         },
     }
 }
@@ -610,22 +709,31 @@ fn upsert_vcc_repository(conn: &Connection, name: &str, url: &str) -> rusqlite::
         "INSERT OR IGNORE INTO vcc_repositories (name, url) VALUES (?, ?)",
         params![name, url],
     )?;
-    conn.execute(
-        "UPDATE vcc_repositories SET name = ?, updated_at = datetime('now') WHERE url = ?",
-        params![name, url],
-    )?;
+    if ![VCC_OFFICIAL_URL, VCC_CURATED_URL].contains(&url) {
+        conn.execute(
+            "UPDATE vcc_repositories SET name = ?, updated_at = datetime('now') WHERE url = ?",
+            params![name, url],
+        )?;
+    }
 
     Ok(())
 }
 
-pub(crate) fn snapshot_vcc_projects(conn: &Connection) -> CommandResult<Vec<VccProjectSnapshot>> {
-    let projects = list_vcc_projects(conn).map_err(db_error)?;
-    let repositories = list_vcc_repositories(conn).map_err(db_error)?;
-    let catalog_packages = read_repository_catalog(&repositories);
-    Ok(projects
+/// Reads folders and may wait for websites, so the database should not be locked meanwhile.
+pub(crate) fn snapshot_vcc_projects(
+    projects: Vec<VccProject>,
+    repositories: &[VccRepository],
+    online: bool,
+) -> Vec<VccProjectSnapshot> {
+    if projects.is_empty() {
+        return Vec::new();
+    }
+
+    let catalog = read_repository_catalog(repositories, online);
+    projects
         .into_iter()
-        .map(|project| scan_project(project, &catalog_packages))
-        .collect())
+        .map(|project| scan_project(project, &catalog))
+        .collect()
 }
 
 #[tauri::command]
@@ -679,6 +787,9 @@ pub fn add_vcc_repository(
     db: State<'_, DbState>,
 ) -> CommandResult<VccRepository> {
     let url = require_trimmed(&input.url, "Repository URL is required")?;
+    let url = normalize_repository_url(&url)
+        .filter(|url| url.starts_with("https://"))
+        .ok_or("來源的網址要以 https:// 開頭")?;
     let name = normalize_optional(input.name).unwrap_or_else(|| repository_name_from_url(&url));
     let conn = connection(&db)?;
     upsert_vcc_repository(&conn, &name, &url).map_err(db_error)?;
@@ -710,19 +821,31 @@ pub fn delete_vcc_repository(id: i64, db: State<'_, DbState>) -> CommandResult<(
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn scan_vcc_project(id: i64, db: State<'_, DbState>) -> CommandResult<VccProjectSnapshot> {
-    let conn = connection(&db)?;
-    let project = get_project_by_id(&conn, id).map_err(db_error)?;
-    let repositories = list_vcc_repositories(&conn).map_err(db_error)?;
-    let catalog_packages = read_repository_catalog(&repositories);
-    Ok(scan_project(project, &catalog_packages))
+    let (project, repositories) = {
+        let conn = connection(&db)?;
+        (
+            get_project_by_id(&conn, id).map_err(db_error)?,
+            list_vcc_repositories(&conn).map_err(db_error)?,
+        )
+    };
+    Ok(scan_project(
+        project,
+        &read_repository_catalog(&repositories, true),
+    ))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn scan_vcc_projects(db: State<'_, DbState>) -> CommandResult<Vec<VccProjectSnapshot>> {
-    let conn = connection(&db)?;
-    snapshot_vcc_projects(&conn)
+    let (projects, repositories) = {
+        let conn = connection(&db)?;
+        (
+            list_vcc_projects(&conn).map_err(db_error)?,
+            list_vcc_repositories(&conn).map_err(db_error)?,
+        )
+    };
+    Ok(snapshot_vcc_projects(projects, &repositories, true))
 }
 
 #[cfg(test)]

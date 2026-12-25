@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { filterPackages, isNewerVersion, isProtectedRepository, packageName } from "./types.ts";
+import {
+  filterPackages,
+  isNewerVersion,
+  isProtectedRepository,
+  packageName,
+  wantedVersion,
+} from "./types.ts";
 
 const item = (package_id: string, installed: boolean, requested: string | null, available: boolean) => ({
   package_id,
@@ -32,6 +38,16 @@ test("every filter shows its own packages", () => {
 test("a package without a name shows its id", () => {
   assert.equal(packageName(packages[0]), "installed");
   assert.equal(packageName({ ...packages[0], display_name: "Avatars" }), "Avatars");
+});
+
+test("only another single version is one the project asks for", () => {
+  const wanted = (requested: string | null) => wantedVersion(item("a", true, requested, true));
+  assert.equal(wanted("1.2.0"), "1.2.0");
+  assert.equal(wanted("1.0.0-beta.1"), "1.0.0-beta.1");
+  for (const other of ["1.0.0", ">=0.9.0", "^2.0.0", "1.x", "2.0.0 - 3.0.0", "", null]) {
+    assert.equal(wanted(other), null, String(other));
+  }
+  assert.equal(wantedVersion(item("a", false, "1.2.0", true)), null);
 });
 
 test("newer versions are found by their numbers", () => {

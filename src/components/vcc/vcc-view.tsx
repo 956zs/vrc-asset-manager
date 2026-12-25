@@ -77,7 +77,14 @@ function ProjectDetail({
       {snapshot.scan_error ? (
         <Notice tone="danger">{snapshot.scan_error}</Notice>
       ) : (
-        <PackageList packages={snapshot.packages} filter={filter} onFilterChange={setFilter} />
+        <>
+          {snapshot.failed_sources.length > 0 && (
+            <Notice tone="warning" className="mb-8">
+              讀不到 {snapshot.failed_sources.join("、")}，最新版本可能不對
+            </Notice>
+          )}
+          <PackageList packages={snapshot.packages} filter={filter} onFilterChange={setFilter} />
+        </>
       )}
       <ConfirmDialog
         open={removing}

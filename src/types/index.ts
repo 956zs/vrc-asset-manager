@@ -267,6 +267,8 @@ export interface VccProjectSnapshot {
   unity_manifest: unknown | null;
   scanned_at: string;
   scan_error: string | null;
+  /** Package lists that could not be read, by name. */
+  failed_sources: string[];
 }
 
 export interface VccRepository {

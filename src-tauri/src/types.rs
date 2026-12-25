@@ -218,6 +218,9 @@ pub struct VccProjectSnapshot {
     pub unity_manifest: Option<Value>,
     pub scanned_at: String,
     pub scan_error: Option<String>,
+    /// Sources that could not be read, so what they offer is unknown.
+    #[serde(default)]
+    pub failed_sources: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
