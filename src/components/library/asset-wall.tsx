@@ -41,8 +41,9 @@ function moveFocus(event: KeyboardEvent<HTMLUListElement>) {
   const index = tiles.indexOf(document.activeElement as HTMLElement);
   if (index < 0) return;
 
-  const top = tiles[0].offsetTop;
-  const columns = Math.max(1, tiles.findIndex((tile) => tile.offsetTop !== top));
+  const tops = tiles.map((tile) => tile.getBoundingClientRect().top);
+  const secondRow = tops.findIndex((top) => top !== tops[0]);
+  const columns = secondRow < 0 ? tiles.length : secondRow;
   event.preventDefault();
   tiles[index + step[0] + step[1] * columns]?.focus();
 }

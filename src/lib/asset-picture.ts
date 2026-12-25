@@ -167,21 +167,33 @@ export function nameSize(name: string, columnWidth: number) {
 const posterLineHeight = 1.06;
 const largestPosterName = 320;
 
-/** Without a picture the name is the picture: the largest size that fills the place in up to four lines. */
-export function posterNameSize(name: string, place: Size) {
+/** For one to four lines: the part of the width and of the height of its place that a letter may take. */
+function posterShares(name: string) {
   const width = Math.max(nameWidth(name), 1);
-  const widest = place.width / Math.max(longestPiece(name), 1);
-  let best: number = smallestName;
-  for (let lines = 1; lines <= 4; lines += 1) {
+  const longest = Math.max(longestPiece(name), 1);
+  return [1, 2, 3, 4].map((lines) => {
     // Words rarely fill a line, so a broken name gets a little less than its share.
     const share = lines === 1 ? 1 : 0.84;
-    const size = Math.min(
-      (place.width * lines * share) / width,
-      place.height / (lines * posterLineHeight),
-      largestPosterName,
-      widest,
-    );
-    best = Math.max(best, size);
-  }
-  return Math.floor(best);
+    return {
+      ofWidth: Math.min((lines * share) / width, 1 / longest),
+      ofHeight: 1 / (lines * posterLineHeight),
+    };
+  });
+}
+
+/** Without a picture the name is the picture: the largest size that fills the place in up to four lines. */
+export function posterNameSize(name: string, place: Size) {
+  const sizes = posterShares(name).map(({ ofWidth, ofHeight }) =>
+    Math.min(place.width * ofWidth, place.height * ofHeight, largestPosterName),
+  );
+  return Math.floor(Math.max(smallestName, ...sizes));
+}
+
+/** The same for a square of the wall, as a rule for the browser: the square is a size container. */
+export function tileNameSize(name: string) {
+  const sizes = posterShares(name).map(
+    ({ ofWidth, ofHeight }) =>
+      `min(${(ofWidth * 100).toFixed(3)}cqw, (100cqh - 14px) * ${ofHeight.toFixed(4)})`,
+  );
+  return `min(96px, max(${smallestName}px, ${sizes.join(", ")}))`;
 }

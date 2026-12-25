@@ -1,8 +1,7 @@
 import { useState } from "react";
 
 import { NameText } from "@/components/library/name-text";
-import { useElementSize } from "@/components/library/use-element-size";
-import { posterNameSize } from "@/lib/asset-picture";
+import { tileNameSize } from "@/lib/asset-picture";
 import { hasSensitiveAssetTags } from "@/lib/sensitive-content";
 import { cn } from "@/lib/utils";
 import type { Asset } from "@/types";
@@ -18,19 +17,16 @@ export const assetContextData = (asset: Asset) => ({
   "data-context-url": asset.booth_url || undefined,
 });
 
-/** The name set as large as its square allows, where there is no picture. */
+/**
+ * The name set as large as its square allows, where there is no picture. The browser works the size
+ * out for the squares in view; measuring every one of a long list stops the window for seconds.
+ */
 function NameTile({ name }: { name: string }) {
-  const [ref, size] = useElementSize<HTMLSpanElement>();
-  const inner = { width: size.width - 32, height: size.height - 28 };
-
   return (
-    <span
-      ref={ref}
-      className="absolute inset-0 flex items-end overflow-hidden bg-[#0c0c0d] px-4 pb-3.5"
-    >
+    <span className="absolute inset-0 flex items-end overflow-hidden bg-[#0c0c0d] px-4 pb-3.5 [container-type:size]">
       <span
         className="line-clamp-4 font-semibold tracking-[-0.03em] [overflow-wrap:anywhere]"
-        style={{ fontSize: Math.min(posterNameSize(name, inner), 96), lineHeight: 1.08 }}
+        style={{ fontSize: tileNameSize(name), lineHeight: 1.08 }}
       >
         <NameText name={name} />
       </span>

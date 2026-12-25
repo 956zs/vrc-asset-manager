@@ -31,7 +31,8 @@ type PictureEnds = {
  */
 export function changePicture(change: () => void, { from, to }: PictureEnds = {}) {
   if (typeof document.startViewTransition !== "function" || prefersStill() || document.hidden) {
-    change();
+    // The place to go back to is only there once the change is on the page.
+    flushSync(change);
     to?.();
     return;
   }

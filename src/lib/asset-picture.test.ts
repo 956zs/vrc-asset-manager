@@ -11,6 +11,7 @@ import {
   nameSize,
   nameWidth,
   posterNameSize,
+  tileNameSize,
   quietShare,
 } from "./asset-picture.ts";
 
@@ -145,4 +146,23 @@ test("file names break after their marks and never inside a word", () => {
   const place = { width: 256, height: 260 };
   assert.ok(posterNameSize("hair_pack_03.zip", place) * nameWidth("pack_") <= place.width);
   assert.ok(posterNameSize("Halcyon", place) * nameWidth("Halcyon") <= place.width);
+});
+
+test("a name in a square gets the size that measuring the square would give", () => {
+  const side = 280;
+  const units: Record<string, number> = { px: 1, cqw: (side - 32) / 100, cqh: (side - 14) / 100 };
+  /** Works out min(), max(), + - * and the units of the rule. */
+  const resolve = (rule: string) =>
+    Number(
+      new Function(
+        "min",
+        "max",
+        `return ${rule.replace(/([\d.]+)(px|cqw|cqh)/g, (_, value, unit) => String(value * units[unit]))}`,
+      )(Math.min, Math.max),
+    );
+
+  for (const name of ["Fox", "桔梗用ドレス", "Long_File_Name_v1.2.3_final", "A very long name of many short words", ""]) {
+    const measured = Math.min(posterNameSize(name, { width: side - 32, height: side - 28 }), 96);
+    assert.ok(Math.abs(resolve(tileNameSize(name)) - measured) <= 1, name);
+  }
 });

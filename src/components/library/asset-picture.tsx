@@ -89,6 +89,8 @@ export function AssetPicture({
   const [picture, setPicture] = useState<LoadedPicture | null>(null);
   const fullUrl = url ? fullPictureUrl(url) : null;
   const [source, setSource] = useState(fullUrl);
+  /** The mouse has moved here since this picture came; one that only rests uncovers nothing. */
+  const [pointed, setPointed] = useState(false);
 
   const handleLoad = (event: SyntheticEvent<HTMLImageElement>) => {
     const image = event.currentTarget;
@@ -128,8 +130,11 @@ export function AssetPicture({
         quiet === null && "overflow-hidden",
       )}
       data-stage-frame=""
-      data-sensitive-preview={sensitive ? "" : undefined}
+      data-sensitive-preview={sensitive ? (pointed ? "" : "covered") : undefined}
       style={pictureTransitionStyle}
+      onPointerMove={(event) => {
+        if (event.movementX || event.movementY) setPointed(true);
+      }}
     >
       <img
         data-stage-picture=""

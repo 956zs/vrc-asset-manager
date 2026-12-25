@@ -154,7 +154,7 @@
   filter: blur(22px);
 }
 
-[data-sensitive-preview]:hover .sensitive-thumbnail-media,
+[data-sensitive-preview]:not([data-sensitive-preview="covered"]):hover .sensitive-thumbnail-media,
 [data-sensitive-preview]:focus-visible .sensitive-thumbnail-media,
 [data-sensitive-preview]:focus-within .sensitive-thumbnail-media,
 [data-command-palette-item][data-active="true"]
