@@ -6,6 +6,7 @@ use crate::{
     },
 };
 use rusqlite::{params, Connection, Row};
+use serde::Serialize;
 use serde_json::{Map, Value};
 use std::{
     cmp::Ordering,
@@ -20,8 +21,8 @@ use super::{
     connection, db_error, normalize_optional, require_trimmed, CommandResult, HTTP_USER_AGENT,
 };
 
-#[derive(Debug, Clone)]
-struct RepositorySource {
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct RepositorySource {
     name: String,
     url: String,
 }
@@ -151,7 +152,7 @@ fn repository_source_from_value(value: &Value) -> Option<RepositorySource> {
     Some(RepositorySource { name, url })
 }
 
-pub(crate) fn vcc_app_data_dir() -> Option<PathBuf> {
+fn vcc_app_data_dir() -> Option<PathBuf> {
     env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .map(|path| path.join("VRChatCreatorCompanion"))
@@ -169,7 +170,7 @@ fn push_repository_source(
     }
 }
 
-fn discover_vcc_repository_sources() -> Vec<RepositorySource> {
+pub(crate) fn discover_vcc_repository_sources() -> Vec<RepositorySource> {
     let mut repositories = BTreeMap::new();
     let Some(app_data_dir) = vcc_app_data_dir() else {
         return Vec::new();

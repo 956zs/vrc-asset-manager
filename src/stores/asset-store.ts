@@ -78,7 +78,6 @@ type BackendSaveSummary = {
   vccRepositories: number;
   vccBackupPath: string | null;
   vccBackupFiles: number;
-  vccCachedRepositories: number;
 };
 
 export type AssetStore = {

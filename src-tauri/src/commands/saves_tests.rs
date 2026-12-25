@@ -1,4 +1,4 @@
-use super::{network_host, network_hosts, SaveArchive};
+use super::{network_host, network_hosts, strip_access_data, url_without_access_data, SaveArchive};
 use serde_json::json;
 
 #[test]
@@ -55,4 +55,46 @@ fn a_save_lists_the_computers_of_its_assets_and_projects() {
         network_hosts(&archive).into_iter().collect::<Vec<_>>(),
         ["nas", "studio"]
     );
+}
+
+#[test]
+fn the_vcc_backup_goes_without_access_data() {
+    let mut backup = json!({
+        "repositories": [{
+            "name": "Private",
+            "url": "https://demo:key@listing.example.com/index.json?token=key",
+            "Headers": { "Authorization": "key" }
+        }],
+        "manifest": { "dependencies": {
+            "com.example.git": "git+https://key@git.example.com/tool.git?path=/Packages/tool#v1",
+            "com.example.plain": "1.0.0"
+        } },
+        "path": r"C:\Projects\World"
+    });
+
+    strip_access_data(&mut backup);
+
+    assert_eq!(
+        backup,
+        json!({
+            "repositories": [{ "name": "Private", "url": "https://listing.example.com/index.json" }],
+            "manifest": { "dependencies": {
+                "com.example.git": "git+https://git.example.com/tool.git?path=/Packages/tool#v1",
+                "com.example.plain": "1.0.0"
+            } },
+            "path": r"C:\Projects\World"
+        })
+    );
+}
+
+#[test]
+fn an_address_without_access_data_stays_as_it_is() {
+    for text in [
+        "https://packages.vrchat.com/official",
+        "https://git.example.com/tool.git?path=/Packages/tool",
+        "not an address",
+        "",
+    ] {
+        assert_eq!(url_without_access_data(text), None, "{text}");
+    }
 }

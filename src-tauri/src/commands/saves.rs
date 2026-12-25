@@ -4,6 +4,7 @@ use crate::{
 };
 use rusqlite::{params, Connection, Row, Transaction};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::BTreeSet,
     fs,
@@ -11,7 +12,7 @@ use std::{
 };
 use tauri::State;
 
-use super::vcc::{snapshot_vcc_projects, vcc_app_data_dir};
+use super::vcc::{discover_vcc_repository_sources, snapshot_vcc_projects, RepositorySource};
 use super::{connection, db_error, CommandResult};
 
 const SAVE_SCHEMA_VERSION: u32 = 1;
@@ -166,16 +167,6 @@ struct SaveArchive {
 struct VccBackupResult {
     path: String,
     files: usize,
-    cached_repositories: usize,
-}
-
-#[derive(Debug, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct VccLocalBackup {
-    app_data_path: Option<String>,
-    copied_files: Vec<String>,
-    settings_copied: bool,
-    cached_repositories: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -188,7 +179,7 @@ struct VccBackupManifest<'a> {
     vcc_projects: &'a [SaveVccProject],
     vcc_repositories: &'a [SaveVccRepository],
     vcc_project_snapshots: &'a [VccProjectSnapshot],
-    local_vcc: VccLocalBackup,
+    local_vcc_repositories: Vec<RepositorySource>,
 }
 
 #[derive(Debug, Serialize)]
@@ -205,7 +196,6 @@ pub struct SaveSummary {
     pub vcc_repositories: usize,
     pub vcc_backup_path: Option<String>,
     pub vcc_backup_files: usize,
-    pub vcc_cached_repositories: usize,
 }
 
 fn model_from_row(row: &Row<'_>) -> rusqlite::Result<SaveModel> {
@@ -405,9 +395,6 @@ fn summary(
         vcc_repositories: archive.vcc_repositories.len(),
         vcc_backup_path: vcc_backup.map(|backup| backup.path.clone()),
         vcc_backup_files: vcc_backup.map(|backup| backup.files).unwrap_or_default(),
-        vcc_cached_repositories: vcc_backup
-            .map(|backup| backup.cached_repositories)
-            .unwrap_or_default(),
     }
 }
 
@@ -499,93 +486,46 @@ fn vcc_backup_dir_for(save_path: &Path) -> PathBuf {
     parent.join(format!("{stem}_vcc_backup"))
 }
 
-fn relative_display(base: &Path, path: &Path) -> String {
-    path.strip_prefix(base)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .replace('\\', "/")
-}
-
-struct VccBackupCopier<'a> {
-    backup_dir: &'a Path,
-    copied_files: &'a mut Vec<String>,
-}
-
-impl VccBackupCopier<'_> {
-    fn copy_file(&mut self, source: &Path, destination: &Path) -> CommandResult<bool> {
-        if !source.is_file() {
-            return Ok(false);
+/// Private package sources keep their access keys in headers and addresses. The bundle is made to be
+/// kept or handed on, so it goes without them.
+fn strip_access_data(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            fields.retain(|name, _| !name.eq_ignore_ascii_case("headers"));
+            fields.values_mut().for_each(strip_access_data);
         }
-
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent).map_err(db_error)?;
-        }
-        fs::copy(source, destination).map_err(db_error)?;
-        self.copied_files
-            .push(relative_display(self.backup_dir, destination));
-
-        Ok(true)
-    }
-
-    fn copy_cached_repositories(
-        &mut self,
-        repos_dir: &Path,
-        backup_repos_dir: &Path,
-    ) -> CommandResult<usize> {
-        if !repos_dir.is_dir() {
-            return Ok(0);
-        }
-
-        fs::create_dir_all(backup_repos_dir).map_err(db_error)?;
-        let mut copied = 0;
-        for entry in fs::read_dir(repos_dir).map_err(db_error)? {
-            let entry = entry.map_err(db_error)?;
-            let source = entry.path();
-            if source.extension().and_then(|extension| extension.to_str()) != Some("json") {
-                continue;
-            }
-
-            let Some(file_name) = source.file_name() else {
-                continue;
-            };
-            let destination = backup_repos_dir.join(file_name);
-            if self.copy_file(&source, &destination)? {
-                copied += 1;
+        Value::Array(items) => items.iter_mut().for_each(strip_access_data),
+        Value::String(text) => {
+            if let Some(url) = url_without_access_data(text) {
+                *text = url;
             }
         }
-
-        Ok(copied)
+        _ => {}
     }
 }
 
-fn copy_vcc_local_backup(backup_dir: &Path) -> CommandResult<VccLocalBackup> {
-    let Some(app_data_dir) = vcc_app_data_dir() else {
-        return Ok(VccLocalBackup::default());
-    };
+/// The address without a login and without parameters. `path` stays: Unity names the folder of a
+/// Git package with it.
+fn url_without_access_data(text: &str) -> Option<String> {
+    let mut url = reqwest::Url::parse(text.trim())
+        .ok()
+        .filter(|url| url.has_host())?;
+    let kept = url
+        .query()
+        .unwrap_or_default()
+        .split('&')
+        .filter(|part| part.starts_with("path="))
+        .collect::<Vec<_>>()
+        .join("&");
+    let has_login = !url.username().is_empty() || url.password().is_some();
+    if !has_login && url.query().unwrap_or_default() == kept {
+        return None;
+    }
 
-    let mut copied_files = Vec::new();
-    let local_backup_dir = backup_dir.join("vcc-local");
-    let repos_dir = app_data_dir.join("Repos");
-    let backup_repos_dir = local_backup_dir.join("Repos");
-    let (settings_copied, cached_repositories) = {
-        let mut copier = VccBackupCopier {
-            backup_dir,
-            copied_files: &mut copied_files,
-        };
-        let settings_copied = copier.copy_file(
-            &app_data_dir.join("settings.json"),
-            &local_backup_dir.join("settings.json"),
-        )?;
-        let cached_repositories = copier.copy_cached_repositories(&repos_dir, &backup_repos_dir)?;
-        (settings_copied, cached_repositories)
-    };
-
-    Ok(VccLocalBackup {
-        app_data_path: Some(app_data_dir.to_string_lossy().to_string()),
-        copied_files,
-        settings_copied,
-        cached_repositories,
-    })
+    url.set_username("").ok()?;
+    url.set_password(None).ok()?;
+    url.set_query((!kept.is_empty()).then_some(kept.as_str()));
+    Some(url.to_string())
 }
 
 fn write_vcc_backup_readme(backup_dir: &Path) -> CommandResult<()> {
@@ -594,8 +534,8 @@ fn write_vcc_backup_readme(backup_dir: &Path) -> CommandResult<()> {
         "",
         "This folder is created next to the main save file.",
         "Import the main save JSON in VRC Asset Manager to restore tracked VCC projects and package repositories.",
-        "The vcc-local folder is a reference copy of VRChat Creator Companion settings/cache from this machine.",
-        "Do not overwrite a new machine's VCC files blindly; use vcc-backup.json as the source of truth for repo URLs and snapshots.",
+        "vcc-backup.json lists the package repositories of VRChat Creator Companion on this machine, without logins or access tokens.",
+        "The main save keeps the full repository URLs. If one of them contains an access token, do not share that file.",
         "",
     ]
     .join("\n");
@@ -609,26 +549,26 @@ fn export_vcc_backup_bundle(
     let backup_dir = vcc_backup_dir_for(save_path);
     fs::create_dir_all(&backup_dir).map_err(db_error)?;
 
-    let local_vcc = copy_vcc_local_backup(&backup_dir)?;
     let manifest = VccBackupManifest {
         schema_version: VCC_BACKUP_SCHEMA_VERSION,
         app: "vrc-asset-manager-vcc-backup",
         exported_at: &archive.exported_at,
         restore_note:
-            "Import the main save JSON first. This sidecar keeps VCC repository/project data and a reference copy of local VCC settings/cache.",
+            "Import the main save JSON first. This sidecar keeps VCC repository/project data for reference, without access tokens.",
         vcc_projects: &archive.vcc_projects,
         vcc_repositories: &archive.vcc_repositories,
         vcc_project_snapshots: &archive.vcc_project_snapshots,
-        local_vcc,
+        local_vcc_repositories: discover_vcc_repository_sources(),
     };
+    let mut manifest = serde_json::to_value(&manifest).map_err(db_error)?;
+    strip_access_data(&mut manifest);
     let manifest_json = serde_json::to_string_pretty(&manifest).map_err(db_error)?;
     fs::write(backup_dir.join("vcc-backup.json"), manifest_json).map_err(db_error)?;
     write_vcc_backup_readme(&backup_dir)?;
 
     Ok(VccBackupResult {
         path: backup_dir.to_string_lossy().to_string(),
-        files: manifest.local_vcc.copied_files.len() + 2,
-        cached_repositories: manifest.local_vcc.cached_repositories,
+        files: 2,
     })
 }
 

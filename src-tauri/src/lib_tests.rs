@@ -424,13 +424,25 @@ fn assert_current_library_settings(db: &db::DbState, expected_root: &Path) {
 }
 
 fn export_smoke_save(db: &db::DbState, demo_root: &Path) -> PathBuf {
+    let vcc_dir = demo_root
+        .join("LocalAppData")
+        .join("VRChatCreatorCompanion");
+    fs::write(
+        vcc_dir.join("settings.json"),
+        r#"{ "userRepos": [{
+            "name": "Private Demo",
+            "url": "https://listing.example.com/index.json?token=demo-access-key",
+            "headers": { "Authorization": "demo-access-key" }
+        }] }"#,
+    )
+    .expect("write vcc settings");
+
     let export_path = demo_root.join("vrc-asset-manager-save.json");
     let export_summary =
         commands::saves::export_save(export_path.to_string_lossy().to_string(), command_state(db))
             .expect("export save");
     assert_eq!(export_summary.assets, 7);
-    assert_eq!(export_summary.vcc_backup_files, 4);
-    assert_eq!(export_summary.vcc_cached_repositories, 2);
+    assert_eq!(export_summary.vcc_backup_files, 2);
 
     let vcc_backup_path = PathBuf::from(
         export_summary
@@ -439,17 +451,11 @@ fn export_smoke_save(db: &db::DbState, demo_root: &Path) -> PathBuf {
             .expect("vcc backup path"),
     );
     assert!(vcc_backup_path.join("README.txt").is_file());
-    assert!(vcc_backup_path.join("vcc-backup.json").is_file());
-    assert!(vcc_backup_path
-        .join("vcc-local")
-        .join("Repos")
-        .join("official-demo.json")
-        .is_file());
-    assert!(vcc_backup_path
-        .join("vcc-local")
-        .join("Repos")
-        .join("curated-demo.json")
-        .is_file());
+    let vcc_backup =
+        fs::read_to_string(vcc_backup_path.join("vcc-backup.json")).expect("read vcc backup");
+    assert!(vcc_backup.contains("https://listing.example.com/index.json"));
+    assert!(!vcc_backup.contains("demo-access-key"));
+    assert!(!vcc_backup_path.join("vcc-local").exists());
     assert!(export_path.is_file());
     assert_exported_library_settings(&export_path, &demo_root.join("exported-library"));
 
