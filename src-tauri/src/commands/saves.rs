@@ -8,10 +8,12 @@ use serde_json::Value;
 use std::{
     collections::BTreeSet,
     fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 use tauri::State;
 
+use super::assets::{require_folder_name, LIBRARY_SETTINGS_ID};
 use super::vcc::{discover_vcc_repository_sources, snapshot_vcc_projects, RepositorySource};
 use super::{connection, db_error, CommandResult};
 
@@ -563,7 +565,7 @@ fn export_vcc_backup_bundle(
     let mut manifest = serde_json::to_value(&manifest).map_err(db_error)?;
     strip_access_data(&mut manifest);
     let manifest_json = serde_json::to_string_pretty(&manifest).map_err(db_error)?;
-    fs::write(backup_dir.join("vcc-backup.json"), manifest_json).map_err(db_error)?;
+    write_whole_file(&backup_dir.join("vcc-backup.json"), &manifest_json)?;
     write_vcc_backup_readme(&backup_dir)?;
 
     Ok(VccBackupResult {
@@ -781,10 +783,59 @@ fn replace_database(tx: &Transaction<'_>, archive: &SaveArchive) -> CommandResul
     ensure_vcc_repositories(tx).map_err(db_error)?;
     insert_vcc_projects(tx, &archive.vcc_projects)?;
     insert_asset_models(tx, &archive.asset_models)?;
-    insert_asset_tags(tx, &archive.asset_tags)
+    insert_asset_tags(tx, &archive.asset_tags)?;
+    restore_folder_names(tx, archive.library_settings.as_ref())
 }
 
-#[tauri::command]
+/// Names from the save only count where no library folder was chosen yet; the folder itself is
+/// still asked for, because the one in the save belongs to another computer.
+fn restore_folder_names(
+    tx: &Transaction<'_>,
+    settings: Option<&SaveLibrarySettings>,
+) -> CommandResult<()> {
+    let Some(settings) = settings else {
+        return Ok(());
+    };
+    let names = [
+        &settings.avatar_folder,
+        &settings.accessory_folder,
+        &settings.world_folder,
+    ];
+    if names.iter().any(|name| require_folder_name(name).is_err()) {
+        return Ok(());
+    }
+
+    tx.execute(
+        "UPDATE library_settings
+         SET avatar_folder = ?, accessory_folder = ?, world_folder = ?, updated_at = datetime('now')
+         WHERE id = ? AND root_path IS NULL",
+        params![names[0], names[1], names[2], LIBRARY_SETTINGS_ID],
+    )
+    .map_err(db_error)?;
+    Ok(())
+}
+
+/// Writes a file as a whole or not at all, so that a failure never costs the one that is there.
+fn write_whole_file(path: &Path, content: &str) -> CommandResult<()> {
+    let name = path
+        .file_name()
+        .ok_or("Save file path is required")?
+        .to_string_lossy();
+    let unfinished = path.with_file_name(format!("{name}.unfinished"));
+    let written = fs::File::create(&unfinished)
+        .and_then(|mut file| {
+            file.write_all(content.as_bytes())?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&unfinished, path));
+
+    written.map_err(|error| {
+        let _ = fs::remove_file(&unfinished);
+        db_error(error)
+    })
+}
+
+#[tauri::command(async)]
 pub fn export_save(path: String, db: State<'_, DbState>) -> CommandResult<SaveSummary> {
     let save_path = require_path(&path)?;
     if let Some(parent) = save_path
@@ -797,7 +848,7 @@ pub fn export_save(path: String, db: State<'_, DbState>) -> CommandResult<SaveSu
     let conn = connection(&db)?;
     let archive = build_archive(&conn)?;
     let json = serde_json::to_string_pretty(&archive).map_err(db_error)?;
-    fs::write(save_path, json).map_err(db_error)?;
+    write_whole_file(save_path, &json)?;
     let vcc_backup = export_vcc_backup_bundle(save_path, &archive)?;
 
     Ok(summary(

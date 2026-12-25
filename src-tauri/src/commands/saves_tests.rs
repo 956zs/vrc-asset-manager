@@ -1,5 +1,17 @@
-use super::{network_host, network_hosts, strip_access_data, url_without_access_data, SaveArchive};
+use super::{
+    import_save, network_host, network_hosts, strip_access_data, url_without_access_data,
+    write_whole_file, SaveArchive,
+};
+use crate::{
+    commands::{
+        assets::{configure_library_root, get_library_settings},
+        test_dir::TestDir,
+    },
+    db,
+    tests::command_state,
+};
 use serde_json::json;
+use std::collections::BTreeSet;
 
 #[test]
 fn a_path_on_another_computer_names_that_computer() {
@@ -97,4 +109,54 @@ fn an_address_without_access_data_stays_as_it_is() {
     ] {
         assert_eq!(url_without_access_data(text), None, "{text}");
     }
+}
+
+#[test]
+fn a_save_that_cannot_be_written_leaves_the_old_one_alone() {
+    let dir = TestDir::new();
+    let save = dir.write("save.json", "old");
+
+    write_whole_file(&save, "new").expect("replace save");
+    assert_eq!(dir.files(""), ["save.json=new"]);
+
+    std::fs::create_dir(dir.path("save.json.unfinished")).expect("block the unfinished file");
+    assert!(write_whole_file(&save, "newer").is_err());
+    assert_eq!(dir.files(""), ["save.json=new"]);
+}
+
+#[test]
+fn a_save_brings_its_folder_names_only_where_no_library_was_chosen() {
+    let accessory_folder = |chosen: bool, name: &str| {
+        let dir = TestDir::new();
+        let db = db::init(dir.path("library.sqlite3"), false).expect("open database");
+        if chosen {
+            configure_library_root(
+                dir.path("library").to_string_lossy().to_string(),
+                command_state(&db),
+            )
+            .expect("choose library");
+        }
+        let save = json!({
+            "schemaVersion": 1, "app": "vrc-asset-manager", "exportedAt": "",
+            "models": [], "tags": [], "assets": [], "assetModels": [], "assetTags": [],
+            "librarySettings": {
+                "rootPath": "/elsewhere", "avatarFolder": "Avatars", "accessoryFolder": name,
+                "worldFolder": "Worlds", "updatedAt": ""
+            }
+        });
+        let path = dir.write("save.json", save.to_string());
+        import_save(
+            path.to_string_lossy().to_string(),
+            BTreeSet::new(),
+            command_state(&db),
+        )
+        .expect("import save");
+        let settings = get_library_settings(command_state(&db)).expect("read settings");
+        assert_ne!(settings.root_path.as_deref(), Some("/elsewhere"));
+        settings.accessory_folder
+    };
+
+    assert_eq!(accessory_folder(false, "Clothes"), "Clothes");
+    assert_eq!(accessory_folder(true, "Clothes"), "素體配件");
+    assert_eq!(accessory_folder(false, "../Clothes"), "素體配件");
 }
