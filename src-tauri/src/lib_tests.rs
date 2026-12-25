@@ -42,7 +42,7 @@ fn demo_db() -> (db::DbState, PathBuf) {
     (db, demo_root)
 }
 
-fn command_state(db: &db::DbState) -> State<'_, db::DbState> {
+pub(crate) fn command_state(db: &db::DbState) -> State<'_, db::DbState> {
     // Tauri's State is a single-reference command guard. The public constructor is only
     // available through the runtime state manager, so tests create the same wrapper directly
     // to exercise command functions without launching a GUI runtime.

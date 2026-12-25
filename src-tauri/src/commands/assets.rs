@@ -12,7 +12,7 @@ use std::process::Command;
 use std::{
     collections::BTreeMap,
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 use tauri::{Emitter, State};
 
@@ -999,7 +999,7 @@ fn ensure_category_folders(root: &Path, settings: &LibrarySettings) -> CommandRe
         &settings.accessory_folder,
         &settings.world_folder,
     ] {
-        fs::create_dir_all(root.join(folder)).map_err(db_error)?;
+        fs::create_dir_all(root.join(require_folder_name(folder)?)).map_err(db_error)?;
     }
 
     Ok(())
@@ -1014,17 +1014,38 @@ fn normalize_folder_name(value: &str, fallback: &str) -> String {
     }
 }
 
+/// The folder of a kind lies inside the library, whatever its name looks like.
+fn require_folder_name(value: &str) -> CommandResult<&str> {
+    let inside = Path::new(value)
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)));
+    if inside && !value.trim().is_empty() {
+        Ok(value)
+    } else {
+        Err(format!("「{value}」不能當資料夾名稱"))
+    }
+}
+
 fn normalized_library_settings_input(
     input: UpdateLibrarySettingsInput,
-) -> UpdateLibrarySettingsInput {
-    UpdateLibrarySettingsInput {
+) -> CommandResult<UpdateLibrarySettingsInput> {
+    let input = UpdateLibrarySettingsInput {
         root_path: input
             .root_path
             .and_then(|path| normalize_optional(Some(path))),
         avatar_folder: normalize_folder_name(&input.avatar_folder, "素體"),
         accessory_folder: normalize_folder_name(&input.accessory_folder, "素體配件"),
         world_folder: normalize_folder_name(&input.world_folder, "世界"),
+    };
+    for folder in [
+        &input.avatar_folder,
+        &input.accessory_folder,
+        &input.world_folder,
+    ] {
+        require_folder_name(folder)?;
     }
+
+    Ok(input)
 }
 
 fn source_kind(path: &Path) -> ImportSourceKind {
@@ -1116,19 +1137,18 @@ fn archive_strategy_for(
 }
 
 fn target_name_for(path: &Path, kind: &ImportSourceKind, strategy: ArchiveStrategy) -> String {
-    if *kind == ImportSourceKind::Zip && strategy == ArchiveStrategy::Extract {
-        return path
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or("extracted-zip")
-            .to_string();
-    }
+    let (name, fallback) = if *kind == ImportSourceKind::Zip && strategy == ArchiveStrategy::Extract
+    {
+        (path.file_stem(), "extracted-zip")
+    } else {
+        (path.file_name(), "asset")
+    };
 
-    path.file_name()
-        .and_then(|name| name.to_str())
+    // Dots and spaces at the end are not part of a name on Windows, and only dots are a way out.
+    name.and_then(|name| name.to_str())
+        .map(|name| name.trim_end_matches(['.', ' ']))
         .filter(|name| !name.trim().is_empty())
-        .unwrap_or("asset")
+        .unwrap_or(fallback)
         .to_string()
 }
 
@@ -1140,7 +1160,7 @@ fn base_target_path(
 ) -> CommandResult<PathBuf> {
     let root = require_library_root(settings)?;
     let kind = source_kind(source);
-    let folder = category_folder_name(settings, category);
+    let folder = require_folder_name(category_folder_name(settings, category))?;
     Ok(root
         .join(folder)
         .join(target_name_for(source, &kind, strategy)))
@@ -1581,7 +1601,7 @@ pub fn update_library_settings(
     input: UpdateLibrarySettingsInput,
     db: State<'_, DbState>,
 ) -> CommandResult<LibrarySettings> {
-    let input = normalized_library_settings_input(input);
+    let input = normalized_library_settings_input(input)?;
     let conn = connection(&db)?;
     conn.execute(
         "UPDATE library_settings

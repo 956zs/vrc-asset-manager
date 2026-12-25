@@ -10,6 +10,9 @@ use rusqlite::Connection;
 use std::sync::MutexGuard;
 use tauri::State;
 
+#[cfg(test)]
+pub(crate) mod test_dir;
+
 pub type CommandResult<T> = Result<T, String>;
 
 pub(crate) const HTTP_USER_AGENT: &str = "VRC Asset Manager/0.1";
