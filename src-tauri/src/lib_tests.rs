@@ -856,6 +856,24 @@ fn asset_health_reports_path_states() {
 }
 
 #[test]
+fn a_library_that_cannot_be_opened_says_so_and_can_be_tried_again() {
+    let dir = commands::test_dir::TestDir::new();
+    let path = dir.write("library.sqlite3", "not a database".repeat(100));
+    let db = db::init(path.clone(), false).expect("start without a library");
+    let read = || commands::models::get_models(command_state(&db));
+
+    let reason = read().expect_err("the library is damaged");
+    assert!(reason.contains(&*path.to_string_lossy()), "{reason}");
+    assert_eq!(
+        dir.files(""),
+        [format!("library.sqlite3={}", "not a database".repeat(100))]
+    );
+
+    std::fs::remove_file(&path).expect("put the damaged file away");
+    assert!(read().expect("open a new library").is_empty());
+}
+
+#[test]
 fn demo_database_smoke_test() {
     let _env_guard = lock_test_env();
     let (db, demo_root) = demo_db();

@@ -21,9 +21,12 @@ pub(crate) const HTTP_USER_AGENT: &str = "VRC Asset Manager/0.1";
 pub(crate) fn connection<'a>(
     db: &'a State<'_, DbState>,
 ) -> CommandResult<MutexGuard<'a, Connection>> {
-    db.conn
+    let mut conn = db
+        .conn
         .lock()
-        .map_err(|_| "Database connection is unavailable".to_string())
+        .map_err(|_| "Database connection is unavailable".to_string())?;
+    db.open_again(&mut conn)?;
+    Ok(conn)
 }
 
 pub(crate) fn normalize_optional(value: Option<String>) -> Option<String> {

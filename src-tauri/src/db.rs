@@ -7,10 +7,25 @@ use std::{
 
 pub struct DbState {
     pub conn: Mutex<Connection>,
+    /// The file that could not be opened; `conn` is empty then and nothing may be written to it.
+    unopened: Mutex<Option<PathBuf>>,
 }
 
-const VCC_OFFICIAL_URL: &str = "https://packages.vrchat.com/official";
-const VCC_CURATED_URL: &str = "https://packages.vrchat.com/curated";
+impl DbState {
+    /// Tries a file again that could not be opened before, so that every command names the reason.
+    pub(crate) fn open_again(&self, conn: &mut Connection) -> Result<(), String> {
+        let mut unopened = self.unopened.lock().map_err(|error| error.to_string())?;
+        if let Some(path) = unopened.as_deref() {
+            *conn = open(path, false)
+                .map_err(|error| format!("打不開資料庫 {}：{error}", path.display()))?;
+            *unopened = None;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) const VCC_OFFICIAL_URL: &str = "https://packages.vrchat.com/official";
+pub(crate) const VCC_CURATED_URL: &str = "https://packages.vrchat.com/curated";
 const BUILTIN_VCC_REPOSITORIES: [(&str, &str); 2] = [
     ("VRChat Official", VCC_OFFICIAL_URL),
     ("VRChat Curated", VCC_CURATED_URL),
@@ -150,7 +165,19 @@ const DEMO_ASSET_LINKS: [(i64, i64, &str, &str, i64); 4] = [
     ),
 ];
 
-pub fn init(db_path: PathBuf, seed_demo: bool) -> Result<DbState, Box<dyn std::error::Error>> {
+/// The library, or a state that says why it cannot be opened: the window has to show it.
+pub fn init(db_path: PathBuf, seed_demo: bool) -> rusqlite::Result<DbState> {
+    let (conn, unopened) = match open(&db_path, seed_demo) {
+        Ok(conn) => (conn, None),
+        Err(_) => (Connection::open_in_memory()?, Some(db_path)),
+    };
+    Ok(DbState {
+        conn: Mutex::new(conn),
+        unopened: Mutex::new(unopened),
+    })
+}
+
+fn open(db_path: &Path, seed_demo: bool) -> Result<Connection, Box<dyn std::error::Error>> {
     if let Some(parent) = db_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -168,9 +195,7 @@ pub fn init(db_path: PathBuf, seed_demo: bool) -> Result<DbState, Box<dyn std::e
         seed_demo_data(&conn)?;
     }
 
-    Ok(DbState {
-        conn: Mutex::new(conn),
-    })
+    Ok(conn)
 }
 
 /// `CONTAINS_TEXT(text, lowercase)`: SQLite's own LOWER and LIKE only know capital letters from A to Z.
