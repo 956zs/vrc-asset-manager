@@ -147,7 +147,9 @@ export type AssetStore = {
   deleteTag: (id: number) => Promise<void>;
   reorderTags: (tagIds: number[]) => Promise<void>;
   exportSave: (path: string) => Promise<void>;
-  importSave: (path: string) => Promise<void>;
+  /** The other computers that the files of a save lie on. */
+  getSaveHosts: (path: string) => Promise<string[]>;
+  importSave: (path: string, allowedHosts: string[]) => Promise<void>;
   setAddAssetDialogOpen: (open: boolean) => void;
   setAddModelDialogOpen: (open: boolean) => void;
   setAddTagDialogOpen: (open: boolean) => void;
@@ -842,6 +844,14 @@ const createReorderTagsAction = (set: AssetStoreSet, get: AssetStoreGet) => asyn
 
 const createSaveActions = (set: AssetStoreSet, get: AssetStoreGet) => ({
   exportSave: createExportSaveAction(set),
+  getSaveHosts: async (path: string) => {
+    try {
+      return await invokeTauri<string[]>("get_save_hosts", { path });
+    } catch (error) {
+      set(errorState(error));
+      throw error;
+    }
+  },
   importSave: createImportSaveAction(set, get),
 });
 
@@ -864,10 +874,14 @@ const createExportSaveAction = (set: AssetStoreSet) => async (path: string) => {
 
 const createImportSaveAction = (set: AssetStoreSet, get: AssetStoreGet) => async (
   path: string,
+  allowedHosts: string[],
 ) => {
   set({ saving: true, error: null, notice: null });
   try {
-    const summary = await invokeTauri<BackendSaveSummary>("import_save", { path });
+    const summary = await invokeTauri<BackendSaveSummary>("import_save", {
+      path,
+      allowedHosts,
+    });
     set({ filters: { ...defaultFilters }, selectedAssetId: null });
     await get().loadAll();
     set({

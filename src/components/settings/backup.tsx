@@ -3,6 +3,7 @@ import { useState } from "react";
 
 import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { Notice } from "@/components/ui/notice";
 import { useAssetStore } from "@/stores/asset-store";
 
 const filters = [{ name: "JSON 存檔", extensions: ["json"] }];
@@ -12,7 +13,8 @@ export function Backup() {
   const saving = useAssetStore((state) => state.saving);
   const exportSave = useAssetStore((state) => state.exportSave);
   const importSave = useAssetStore((state) => state.importSave);
-  const [importPath, setImportPath] = useState<string | null>(null);
+  const getSaveHosts = useAssetStore((state) => state.getSaveHosts);
+  const [chosen, setChosen] = useState<{ path: string; hosts: string[] } | null>(null);
 
   const exportTo = async () => {
     const selected = await saveDialog({
@@ -29,7 +31,10 @@ export function Backup() {
       directory: false,
       filters,
     });
-    if (typeof selected === "string") setImportPath(selected);
+    if (typeof selected !== "string") return;
+    await getSaveHosts(selected)
+      .then((hosts) => setChosen({ path: selected, hosts }))
+      .catch(() => undefined);
   };
 
   return (
@@ -41,17 +46,28 @@ export function Backup() {
         匯入存檔
       </Button>
       <ConfirmDialog
-        open={importPath !== null}
-        onOpenChange={(open) => !open && setImportPath(null)}
+        open={chosen !== null}
+        onOpenChange={(open) => !open && setChosen(null)}
         title="用這個存檔取代現在的資料嗎？"
-        description="素材、模型、標籤、VCC 專案和套件來源都會換成存檔裡的。素材的檔案不會被刪除，VCC 自己的設定也不會變。"
+        description={
+          <>
+            素材、模型、標籤、VCC 專案和套件來源都會換成存檔裡的。素材的檔案不會被刪除，VCC
+            自己的設定也不會變。
+            {chosen && chosen.hosts.length > 0 && (
+              <Notice tone="warning" className="mt-4 text-base">
+                有些檔案放在別台電腦上：{chosen.hosts.join("、")}
+                。匯入後程式會連過去，不認得就不要匯入。
+              </Notice>
+            )}
+          </>
+        }
         confirmLabel={saving ? "匯入中" : "取代"}
         danger
         keepOpen
         onConfirm={async () => {
-          if (!importPath || saving) return;
-          await importSave(importPath)
-            .then(() => setImportPath(null))
+          if (!chosen || saving) return;
+          await importSave(chosen.path, chosen.hosts)
+            .then(() => setChosen(null))
             .catch(() => undefined);
         }}
       />

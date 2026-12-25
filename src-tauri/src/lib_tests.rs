@@ -473,9 +473,12 @@ fn delete_smoke_asset(db: &db::DbState, asset_id: i64) {
 }
 
 fn import_smoke_save(db: &db::DbState, export_path: &Path, relations: SmokeRelations) {
-    let import_summary =
-        commands::saves::import_save(export_path.to_string_lossy().to_string(), command_state(db))
-            .expect("import save");
+    let import_summary = commands::saves::import_save(
+        export_path.to_string_lossy().to_string(),
+        Default::default(),
+        command_state(db),
+    )
+    .expect("import save");
     assert_eq!(import_summary.assets, 7);
 
     let restored = commands::assets::get_assets(

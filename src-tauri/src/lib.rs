@@ -11,7 +11,7 @@ use commands::{
     },
     booth::fetch_booth_product_info,
     models::{create_model, delete_model, get_models, reorder_models, update_model},
-    saves::{export_save, import_save},
+    saves::{export_save, get_save_hosts, import_save},
     tags::{create_tag, delete_tag, get_tags, reorder_tags, update_tag},
     vcc::{
         add_vcc_project, add_vcc_repository, delete_vcc_project, delete_vcc_repository,
@@ -62,6 +62,7 @@ fn app_builder() -> tauri::Builder<tauri::Wry> {
             delete_tag,
             reorder_tags,
             export_save,
+            get_save_hosts,
             import_save,
             get_vcc_repositories,
             add_vcc_project,

@@ -5,6 +5,7 @@ use crate::{
 use rusqlite::{params, Connection, Row, Transaction};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
 };
@@ -419,6 +420,53 @@ fn require_path(path: &str) -> CommandResult<&Path> {
     Ok(Path::new(trimmed))
 }
 
+fn read_archive(save_path: &Path) -> CommandResult<SaveArchive> {
+    let json = fs::read_to_string(save_path).map_err(db_error)?;
+    let archive: SaveArchive = serde_json::from_str(&json).map_err(db_error)?;
+
+    if archive.schema_version != SAVE_SCHEMA_VERSION {
+        return Err(format!(
+            "Unsupported save schema version: {}",
+            archive.schema_version
+        ));
+    }
+
+    Ok(archive)
+}
+
+/// The other computer a path leads to, if any. Files there are only used after the user agreed.
+fn network_host(path: &str) -> Option<String> {
+    let path = path.trim().replace('\\', "/");
+    let path = match path.strip_prefix("/??/") {
+        Some(rest) => format!("//?/{rest}"),
+        None => path,
+    };
+    let mut parts = path
+        .strip_prefix("//")?
+        .split('/')
+        .filter(|part| !part.is_empty());
+    let first = parts.next()?;
+    if first != "?" && first != "." {
+        return Some(first.to_string());
+    }
+
+    let device = parts.next()?;
+    if device.eq_ignore_ascii_case("UNC") {
+        return parts.next().map(ToString::to_string);
+    }
+    let is_drive = device.len() == 2 && device.ends_with(':');
+    (!is_drive).then(|| device.to_string())
+}
+
+fn network_hosts(archive: &SaveArchive) -> BTreeSet<String> {
+    let assets = archive.assets.iter().map(|asset| &asset.file_path);
+    let projects = archive.vcc_projects.iter().map(|project| &project.path);
+    assets
+        .chain(projects)
+        .filter_map(|path| network_host(path))
+        .collect()
+}
+
 fn build_archive(conn: &Connection) -> CommandResult<SaveArchive> {
     Ok(SaveArchive {
         schema_version: SAVE_SCHEMA_VERSION,
@@ -819,17 +867,22 @@ pub fn export_save(path: String, db: State<'_, DbState>) -> CommandResult<SaveSu
     ))
 }
 
+/// The other computers that the files of a save lie on, to ask before going there.
 #[tauri::command]
-pub fn import_save(path: String, db: State<'_, DbState>) -> CommandResult<SaveSummary> {
-    let save_path = require_path(&path)?;
-    let json = fs::read_to_string(save_path).map_err(db_error)?;
-    let archive: SaveArchive = serde_json::from_str(&json).map_err(db_error)?;
+pub fn get_save_hosts(path: String) -> CommandResult<BTreeSet<String>> {
+    read_archive(require_path(&path)?).map(|archive| network_hosts(&archive))
+}
 
-    if archive.schema_version != SAVE_SCHEMA_VERSION {
-        return Err(format!(
-            "Unsupported save schema version: {}",
-            archive.schema_version
-        ));
+#[tauri::command]
+pub fn import_save(
+    path: String,
+    allowed_hosts: BTreeSet<String>,
+    db: State<'_, DbState>,
+) -> CommandResult<SaveSummary> {
+    let save_path = require_path(&path)?;
+    let archive = read_archive(save_path)?;
+    if !network_hosts(&archive).is_subset(&allowed_hosts) {
+        return Err("這個存檔裡有放在別台電腦上的檔案，請重新選一次存檔".to_string());
     }
 
     let mut conn = connection(&db)?;
@@ -843,3 +896,7 @@ pub fn import_save(path: String, db: State<'_, DbState>) -> CommandResult<SaveSu
         None,
     ))
 }
+
+#[cfg(test)]
+#[path = "saves_tests.rs"]
+mod tests;
