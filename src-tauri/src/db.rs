@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection};
+use rusqlite::{functions::FunctionFlags, params, Connection};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -157,6 +157,7 @@ pub fn init(db_path: PathBuf, seed_demo: bool) -> Result<DbState, Box<dyn std::e
 
     let conn = Connection::open(db_path)?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    add_text_search(&conn)?;
     conn.execute_batch(include_str!("../migrations/001_initial.sql"))?;
     migrate_sort_order(&conn)?;
     migrate_asset_category(&conn)?;
@@ -170,6 +171,19 @@ pub fn init(db_path: PathBuf, seed_demo: bool) -> Result<DbState, Box<dyn std::e
     Ok(DbState {
         conn: Mutex::new(conn),
     })
+}
+
+/// `CONTAINS_TEXT(text, lowercase)`: SQLite's own LOWER and LIKE only know capital letters from A to Z.
+fn add_text_search(conn: &Connection) -> rusqlite::Result<()> {
+    conn.create_scalar_function(
+        "CONTAINS_TEXT",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |context| {
+            let text = context.get::<Option<String>>(0)?.unwrap_or_default();
+            Ok(text.to_lowercase().contains(&context.get::<String>(1)?))
+        },
+    )
 }
 
 pub(crate) fn ensure_vcc_repositories(conn: &Connection) -> rusqlite::Result<()> {

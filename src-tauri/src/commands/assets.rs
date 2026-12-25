@@ -137,24 +137,23 @@ impl AssetListQuery {
             return;
         };
 
-        let pattern = format!("%{}%", search.to_lowercase());
         self.sql.push_str(
             " AND (
-                LOWER(COALESCE(a.display_name, a.name)) LIKE ?
-                OR LOWER(a.file_path) LIKE ?
-                OR LOWER(COALESCE(a.note, '')) LIKE ?
-                OR LOWER(COALESCE(a.booth_shop_name, '')) LIKE ?
-                OR LOWER(COALESCE(a.booth_shop_url, '')) LIKE ?
+                CONTAINS_TEXT(COALESCE(a.display_name, a.name), ?)
+                OR CONTAINS_TEXT(a.file_path, ?)
+                OR CONTAINS_TEXT(a.note, ?)
+                OR CONTAINS_TEXT(a.booth_shop_name, ?)
+                OR CONTAINS_TEXT(a.booth_shop_url, ?)
                 OR a.id IN (
                     SELECT asset_id
                     FROM asset_links
-                    WHERE LOWER(label) LIKE ? OR LOWER(url) LIKE ?
+                    WHERE CONTAINS_TEXT(label, ?) OR CONTAINS_TEXT(url, ?)
                 )
             )",
         );
 
         for _ in 0..ASSET_SEARCH_PARAM_COUNT {
-            self.values.push(Value::Text(pattern.clone()));
+            self.values.push(Value::Text(search.to_lowercase()));
         }
     }
 
