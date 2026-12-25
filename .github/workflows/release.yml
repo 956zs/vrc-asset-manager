@@ -31,12 +31,31 @@ jobs:
         shell: powershell
         run: powershell -ExecutionPolicy Bypass -File scripts/check-release-version.ps1 -Tag "$env:RELEASE_TAG"
 
+      - name: Check release tag
+        shell: bash
+        run: |
+          commit=$(git ls-remote origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}" | tail -n 1 | cut -f 1)
+          if [ -n "$commit" ] && [ "$commit" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $RELEASE_TAG points to $commit, but this run builds $GITHUB_SHA. Start the workflow from the tag."
+            exit 1
+          fi
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: "lts/*"
           cache: npm
           cache-dependency-path: package-lock.json
+
+      - name: Read release notes
+        id: notes
+        shell: bash
+        run: |
+          {
+            echo "text<<RELEASE_NOTES_END"
+            node scripts/release-notes.mjs "$RELEASE_TAG"
+            echo "RELEASE_NOTES_END"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -67,9 +86,9 @@ jobs:
         with:
           tagName: ${{ env.RELEASE_TAG }}
           releaseName: "VRC Asset Manager ${{ env.RELEASE_TAG }}"
-          releaseBody: "Draft build. Run smoke checks before publishing this release."
+          releaseBody: ${{ steps.notes.outputs.text }}
           releaseDraft: true
-          prerelease: ${{ contains(env.RELEASE_TAG, '-beta') || contains(env.RELEASE_TAG, '-rc') }}
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           generateReleaseNotes: true
           includeUpdaterJson: true
           updaterJsonPreferNsis: true
@@ -77,4 +96,4 @@ jobs:
 
       - name: Check updater artifacts
         shell: powershell
-        run: powershell -ExecutionPolicy Bypass -File scripts/check-release-version.ps1 -Tag "$env:RELEASE_TAG" -Artifacts
+        run: powershell -ExecutionPolicy Bypass -File scripts/check-release-version.ps1 -Tag "$env:RELEASE_TAG" -Artifacts -LatestJsonPath latest.json

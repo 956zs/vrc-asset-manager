@@ -94,7 +94,8 @@ migration plan.
 - Beta tag: `v0.1.0-beta.1`
 - RC tag: `v0.1.0-rc.1`
 
-Keep beta and RC builds as GitHub prereleases. Normal users should only receive
+Every version with a hyphen, such as beta, RC, alpha or dev, becomes a GitHub
+prerelease. Normal users should only receive
 stable releases through GitHub's latest release endpoint.
 
 Important channel behavior:
@@ -131,7 +132,9 @@ npm run hooks:install
 This installs a repo-local `pre-push` hook. When you push a `v*` tag, it blocks
 the push if the tag does not match the app versions.
 
-3. Commit the version bump.
+3. Write the notes of the version in `src/data/release-notes.ts`. The app shows
+   them, and the release and `latest.json` take the same text. Commit the notes
+   and the version bump.
 
 4. Optional fast guard before building:
 
@@ -148,9 +151,10 @@ before the expensive Windows build starts.
 npm run release:local -- -Tag v0.2.0-beta.5
 ```
 
-The script checks that versions match the tag, creates and pushes the tag if it
-does not exist, builds the NSIS installer locally, writes `latest.json`, and
-uploads the installer, `.sig`, and `latest.json` to a draft GitHub Release.
+The script checks that versions match the tag and that an existing tag points to
+the commit of this folder, builds the NSIS installer locally, writes
+`latest.json`, creates and pushes the tag if it does not exist, and uploads the
+installer, `.sig`, and `latest.json` to a draft GitHub Release.
 
 The default signing key path is:
 
@@ -202,8 +206,8 @@ Use this before publishing a stable release:
 3. Publish or temporarily expose the new release metadata endpoint.
 4. In the app, open Settings -> Updates and click check update.
 5. Confirm the app shows the new version and release notes from `latest.json`.
-6. Click download/install and confirm progress advances.
-7. When the installed state appears, click `立即重啟`.
+6. Click `下載` and confirm progress advances.
+7. When the download is done, click `安裝並重新開啟`.
 8. After restart, confirm the app version changed and existing local data still
    loads.
 9. Confirm checking again reports the app is current.

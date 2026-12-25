@@ -28,6 +28,12 @@ do
   fi
 
   echo "[pre-push] Checking release tag $tag"
+  # The check below reads the files of this folder, so they must be the ones the tag stands for.
+  if ! git diff --quiet "$local_sha" -- package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock; then
+    echo "[pre-push] The version files in this folder are not those of $tag. Check out the tag first." >&2
+    exit 1
+  fi
+
   if command -v pwsh >/dev/null 2>&1; then
     pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/check-release-version.ps1 -Tag "$tag"
   elif command -v powershell.exe >/dev/null 2>&1; then

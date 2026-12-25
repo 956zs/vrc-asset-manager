@@ -3,7 +3,7 @@ param(
   [string]$Repo = "956zs/vrc-asset-manager",
   [string]$PrivateKeyPath = "$env:USERPROFILE\.tauri\vrc-asset-manager.key",
   [string]$PrivateKeyPassword,
-  [string]$Notes = "Draft local build. Run smoke checks before publishing this release.",
+  [string]$Notes,
   [switch]$SkipBuild,
   [switch]$Clobber
 )
@@ -60,6 +60,26 @@ function Get-GitHubReleaseAssetName($Name) {
   return $Name -replace '\s+', '.'
 }
 
+function Get-RemoteTagCommit($Tag) {
+  # An annotated tag has a second line, "^{}", with the commit it stands for.
+  $lines = @(git ls-remote origin "refs/tags/$Tag" "refs/tags/$Tag^{}")
+  if ($LASTEXITCODE -ne 0) {
+    Fail "Could not read the tags of origin."
+  }
+
+  if ($lines.Count -eq 0) {
+    return $null
+  }
+
+  return ($lines[-1] -split '\s+')[0]
+}
+
+function Assert-TagIsHead($Name, $Commit, $Head) {
+  if ($Commit -ne $Head) {
+    Fail "$Name points to $Commit, but this folder is at $Head. Check out the tag, or release a new version."
+  }
+}
+
 function Test-ReleaseExists($Gh, $Tag, $Repo) {
   $previousErrorActionPreference = $ErrorActionPreference
 
@@ -93,6 +113,27 @@ if ($dirty) {
   Fail "Working tree is not clean. Commit or stash changes before creating a release."
 }
 
+if ([string]::IsNullOrWhiteSpace($Notes)) {
+  $notesPath = [System.IO.Path]::GetTempFileName()
+  try {
+    Invoke-Step "node" @((Join-Path $RepoRoot "scripts\release-notes.mjs"), $version, $notesPath)
+    $Notes = [System.IO.File]::ReadAllText($notesPath)
+  } finally {
+    Remove-Item $notesPath
+  }
+}
+
+$head = [string](git rev-parse HEAD)
+$remoteTagCommit = Get-RemoteTagCommit $Tag
+if ($remoteTagCommit) {
+  Assert-TagIsHead "Tag $Tag on origin" $remoteTagCommit $head
+}
+
+$localTag = git tag --list $Tag
+if ($localTag) {
+  Assert-TagIsHead "Local tag $Tag" ([string](git rev-parse "$Tag^{commit}")) $head
+}
+
 if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
   $resolvedPrivateKeyPath = $null
 
@@ -121,16 +162,6 @@ if ($PSBoundParameters.ContainsKey("PrivateKeyPassword")) {
   $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $PrivateKeyPassword
 } elseif ($null -eq $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
   $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
-}
-
-$remoteTag = git ls-remote --tags origin "refs/tags/$Tag"
-if (-not $remoteTag) {
-  $localTag = git tag --list $Tag
-  if (-not $localTag) {
-    Invoke-Step "git" @("tag", $Tag)
-  }
-
-  Invoke-Step "git" @("push", "origin", $Tag)
 }
 
 $releaseExists = Test-ReleaseExists $gh $Tag $Repo
@@ -180,7 +211,7 @@ $latest = [ordered]@{
 
 Write-JsonNoBom $latestJsonPath $latest
 
-$isPrerelease = $Tag -match "-(beta|rc)"
+$isPrerelease = $Tag -match '^v\d+\.\d+\.\d+-'
 $assetPaths = @($installer.FullName, $signaturePath, $latestJsonPath)
 
 Invoke-Step "powershell" @(
@@ -201,6 +232,14 @@ Invoke-Step "powershell" @(
   $latestJsonPath
 )
 
+if (-not $remoteTagCommit) {
+  if (-not $localTag) {
+    Invoke-Step "git" @("tag", $Tag)
+  }
+
+  Invoke-Step "git" @("push", "origin", "refs/tags/$Tag")
+}
+
 if ($releaseExists) {
   if (-not $Clobber) {
     Fail "Release $Tag already exists. Re-run with -Clobber to replace assets."
@@ -208,6 +247,9 @@ if ($releaseExists) {
 
   Invoke-Step $gh (@("release", "upload", $Tag) + $assetPaths + @("--repo", $Repo, "--clobber"))
 } else {
+  $notesPath = Join-Path $bundleDir "release-notes.txt"
+  [System.IO.File]::WriteAllText($notesPath, $Notes, (New-Object System.Text.UTF8Encoding $false))
+
   $args = @(
     "release", "create", $Tag
   ) + $assetPaths + @(
@@ -215,7 +257,7 @@ if ($releaseExists) {
     "--draft",
     "--verify-tag",
     "--title", "$($tauri.productName) $Tag",
-    "--notes", $Notes
+    "--notes-file", $notesPath
   )
 
   if ($isPrerelease) {

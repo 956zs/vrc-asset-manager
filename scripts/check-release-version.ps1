@@ -138,7 +138,7 @@ function Assert-UpdaterArtifacts($RepoRoot, $Repo, $Tag, $Version, $BundleDir, $
     }
   }
 
-  if ($Tag -match "-(beta|rc|alpha|dev|preview)") {
+  if ($Tag -match '^v\d+\.\d+\.\d+-') {
     Write-Host "[release-version] INFO: $Tag is prerelease; GitHub /releases/latest will not serve it." -ForegroundColor Yellow
   }
 }
