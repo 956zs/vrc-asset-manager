@@ -41,9 +41,10 @@ export function DraftFields({ batch, draft }: DraftFieldsProps) {
   return (
     <>
       <ImportRulesFields
-        rules={draft}
+        rules={{ ...draft, conflictStrategy: batch.conflictStrategyOf(draft) }}
         isZip={kind === "zip"}
         preview={batch.previews[path]}
+        shared={batch.shared.has(path)}
         rootPath={batch.rootPath}
         onChange={change}
       />
@@ -68,21 +69,17 @@ export function DraftFields({ batch, draft }: DraftFieldsProps) {
           onChange={(event) => change({ displayName: event.target.value })}
         />
       </FormField>
-      <div className="space-y-3">
-        <BoothFields
-          boothUrl={draft.boothUrl}
-          shopName={draft.boothShopName}
-          shopUrl={draft.boothShopUrl}
-          fetching={draft.boothFetch === "loading"}
-          onBoothUrlChange={(boothUrl) => change({ boothUrl, boothFetch: "idle" })}
-          onShopNameChange={(boothShopName) => change({ boothShopName })}
-          onShopUrlChange={(boothShopUrl) => change({ boothShopUrl })}
-          onFetch={() => void batch.fetchBooth(draft)}
-        />
-        {draft.boothFetch === "failed" && (
-          <Notice tone="danger">抓不到這個商品的資訊，請檢查連結再試一次</Notice>
-        )}
-      </div>
+      <BoothFields
+        boothUrl={draft.boothUrl}
+        shopName={draft.boothShopName}
+        shopUrl={draft.boothShopUrl}
+        fetching={draft.boothFetch === "loading"}
+        fetchFailed={draft.boothFetch === "failed"}
+        onBoothUrlChange={(boothUrl) => change({ boothUrl, boothFetch: "idle" })}
+        onShopNameChange={(boothShopName) => change({ boothShopName })}
+        onShopUrlChange={(boothShopUrl) => change({ boothShopUrl })}
+        onFetch={() => void batch.fetchBooth(draft)}
+      />
       <ChoiceField
         label="相容模型"
         emptyText="還沒有模型，可以在篩選裡新增"

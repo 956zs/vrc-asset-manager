@@ -18,10 +18,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { Notice } from "@/components/ui/notice";
+import { targetText } from "@/lib/import-options";
 import { openLocation } from "@/lib/outside";
 import { hasSensitiveTags } from "@/lib/sensitive-content";
 import { cn } from "@/lib/utils";
 import { useAssetStore } from "@/stores/asset-store";
+import type { ManagedImportBatchReport } from "@/types";
 
 function DraftPicture({ batch, draft }: { batch: BatchImport; draft: BatchDraft }) {
   const url = draft.thumbnailUrl.trim();
@@ -71,6 +74,8 @@ function ContentsDialog({ batch }: { batch: BatchImport }) {
                 totalCount={contents.fileCount}
                 truncated={contents.truncated}
               />
+            ) : batch.contentsFailure ? (
+              <Notice tone="danger">讀不到裡面的檔案：{batch.contentsFailure}</Notice>
             ) : (
               <p role="status" className="text-sm text-dim">
                 讀取中
@@ -99,7 +104,7 @@ function DraftActions({
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-3 pt-4 pr-8 pb-12">
       {everythingConfirmed ? (
-        <Button disabled={batch.saving} onClick={onAdd}>
+        <Button disabled={batch.saving || batch.looking} onClick={onAdd}>
           {batch.saving ? "加入中" : `加入 ${batch.readyCount} 個素材`}
         </Button>
       ) : isSupported(draft) && !draft.confirmed ? (
@@ -128,6 +133,9 @@ function DraftActions({
 type BatchImportDialogProps = {
   open: boolean;
   paths: readonly string[];
+  /** What became of the last files; `paths` are the ones that still wait. */
+  report: ManagedImportBatchReport | null;
+  onReport: (report: ManagedImportBatchReport | null, added?: readonly string[]) => void;
   onOpenChange: (open: boolean) => void;
   onRemovePath: (path: string) => void;
 };
@@ -136,13 +144,14 @@ type BatchImportDialogProps = {
 export function BatchImportDialog({
   open,
   paths,
+  report,
+  onReport,
   onOpenChange,
   onRemovePath,
 }: BatchImportDialogProps) {
   const batch = useBatchImport({ open, paths });
-  const report = useAssetStore((state) => state.importReport);
-  const clearReport = useAssetStore((state) => state.clearImportReport);
   const selectAsset = useAssetStore((state) => state.selectAsset);
+  const unsavedEdit = useAssetStore((state) => state.unsavedEdit);
   const [asking, setAsking] = useState<"close" | "overwrite" | null>(null);
   const draft = batch.current;
   const hasPicture = Boolean(draft?.thumbnailUrl.trim());
@@ -151,16 +160,22 @@ export function BatchImportDialog({
     const firstAdded = report?.results.find((result) => result.asset)?.asset;
     setAsking(null);
     onOpenChange(false);
-    clearReport();
-    if (firstAdded) selectAsset(firstAdded.id);
+    onReport(null);
+    if (firstAdded && !unsavedEdit) selectAsset(firstAdded.id);
   };
+  const closeReport = () => (paths.length > 0 ? onReport(null) : close());
   const requestClose = () => {
     if (batch.saving) return;
-    if (report || batch.drafts.length === 0) close();
+    if (report) closeReport();
+    else if (batch.drafts.length === 0) close();
     else setAsking("close");
   };
   // The store owns the visible error message.
-  const add = () => void batch.submit().catch(() => undefined);
+  const add = () =>
+    void batch.submit().then(
+      (result) => onReport(result, paths),
+      () => undefined,
+    );
   const remove = (path: string) => {
     onRemovePath(path);
     if (batch.drafts.length === 1) onOpenChange(false);
@@ -171,7 +186,7 @@ export function BatchImportDialog({
       <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : requestClose())}>
         <DialogContent full>
           {report ? (
-            <ImportReport report={report} onClose={close} />
+            <ImportReport report={report} onClose={closeReport} />
           ) : !batch.rootPath ? (
             <div className="mt-auto px-(--edge) pb-12">
               <DialogTitle className="text-display">素材庫要放在哪裡？</DialogTitle>
@@ -194,6 +209,7 @@ export function BatchImportDialog({
                       drafts={batch.drafts}
                       current={draft}
                       previews={batch.previews}
+                      shared={batch.shared}
                       onSelect={batch.select}
                     />
                   </nav>
@@ -249,7 +265,7 @@ export function BatchImportDialog({
           <ul className="max-h-48 space-y-1 overflow-y-auto">
             {batch.overwriting.map((item) => (
               <li key={item.sourcePath} className="[overflow-wrap:anywhere]">
-                {draftName(item)}
+                {targetText(batch.previews[item.sourcePath], batch.rootPath)}
               </li>
             ))}
           </ul>

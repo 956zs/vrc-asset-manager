@@ -96,12 +96,40 @@ export const draftName = (draft: BatchDraft) =>
 
 const textOrNull = (value: string) => value.trim() || null;
 
-export const draftToInput = (draft: BatchDraft): ManagedImportItemInput => ({
+type Previews = Readonly<Record<string, ImportTargetPreview>>;
+
+/** Drafts that would land in the same place as another one of the list, by their path. */
+export function sharedTargets(drafts: readonly BatchDraft[], previews: Previews) {
+  const byTarget = new Map<string, string[]>();
+  for (const draft of drafts) {
+    const target = isSupported(draft) && previews[draft.sourcePath]?.targetPath;
+    if (!target) continue;
+    const key = pathKey(target);
+    byTarget.set(key, [...(byTarget.get(key) ?? []), draft.sourcePath]);
+  }
+  return new Set([...byTarget.values()].filter((paths) => paths.length > 1).flat());
+}
+
+/** What happens to a file of the same name. Nothing is replaced that was not on screen. */
+export function conflictStrategyOf(
+  draft: BatchDraft,
+  previews: Previews,
+  shared: ReadonlySet<string>,
+): ConflictStrategy {
+  const clash = shared.has(draft.sourcePath);
+  if (!clash && !previews[draft.sourcePath]?.conflict) return "cancel";
+  return clash && draft.conflictStrategy === "overwrite" ? "cancel" : draft.conflictStrategy;
+}
+
+export const draftToInput = (
+  draft: BatchDraft,
+  conflictStrategy: ConflictStrategy,
+): ManagedImportItemInput => ({
   sourcePath: draft.sourcePath,
   category: draft.category,
   operation: draft.operation,
   archiveStrategy: sourceKind(draft) === "zip" ? draft.archiveStrategy : null,
-  conflictStrategy: draft.conflictStrategy,
+  conflictStrategy,
   displayName: textOrNull(draft.displayName),
   boothUrl: textOrNull(draft.boothUrl),
   boothShopName: textOrNull(draft.boothShopName),
@@ -119,13 +147,19 @@ export const applyRulesToAll = (
   { category, operation, archiveStrategy }: BatchDraft,
   withArchive: boolean,
 ) =>
-  drafts.map((draft) => ({
-    ...draft,
-    category,
-    operation,
-    archiveStrategy:
-      withArchive && sourceKind(draft) === "zip" ? archiveStrategy : draft.archiveStrategy,
-  }));
+  drafts.map((draft) => {
+    const nextArchiveStrategy =
+      withArchive && sourceKind(draft) === "zip" ? archiveStrategy : draft.archiveStrategy;
+    const sameTarget =
+      draft.category === category && draft.archiveStrategy === nextArchiveStrategy;
+    return {
+      ...draft,
+      category,
+      operation,
+      archiveStrategy: nextArchiveStrategy,
+      conflictStrategy: sameTarget ? draft.conflictStrategy : "cancel",
+    };
+  });
 
 /** The next draft that still needs a look, searched from the given one onwards and around. */
 export function nextUnconfirmed(drafts: readonly BatchDraft[], fromPath: string | null) {
@@ -138,16 +172,18 @@ export function nextUnconfirmed(drafts: readonly BatchDraft[], fromPath: string 
 }
 
 /** Drafts that would replace something in the library. */
-export const overwritingDrafts = (
-  drafts: readonly BatchDraft[],
-  previews: Readonly<Record<string, ImportTargetPreview>>,
-) =>
-  drafts.filter(
-    (draft) =>
-      isSupported(draft) &&
-      draft.conflictStrategy === "overwrite" &&
-      previews[draft.sourcePath]?.conflict,
+export function overwritingDrafts(drafts: readonly BatchDraft[], previews: Previews) {
+  const shared = sharedTargets(drafts, previews);
+  return drafts.filter(
+    (draft) => isSupported(draft) && conflictStrategyOf(draft, previews, shared) === "overwrite",
   );
+}
+
+/** What was dropped while the others were being added; it still waits. */
+export function pathsAfterImport(paths: readonly string[], added: readonly string[]) {
+  const done = new Set(added.map(pathKey));
+  return paths.filter((path) => !done.has(pathKey(path)));
+}
 
 /** Adds what is not there yet; capital letters make no difference. */
 export function mergeByName<T>(current: readonly T[], next: readonly T[], nameOf: (item: T) => string) {

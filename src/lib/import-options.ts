@@ -10,6 +10,12 @@ export const operationOptions: { value: ImportOperation; label: string }[] = [
   { value: "copy", label: "複製一份" },
 ];
 
+/** What "move" and "copy" mean for a ZIP that is unpacked. */
+export const unpackOptions: { value: ImportOperation; label: string }[] = [
+  { value: "move", label: "解開後刪掉" },
+  { value: "copy", label: "留著" },
+];
+
 export const archiveOptions: { value: ArchiveStrategy; label: string }[] = [
   { value: "keepArchive", label: "保留 ZIP" },
   { value: "extract", label: "解開" },

@@ -116,6 +116,8 @@ export interface ManagedImportItemResult {
   operation: string;
   failureStage: "preflight" | "fileOperation" | "dbRecord" | null;
   message: string;
+  /** The asset was added, but something was left behind. */
+  warning: string | null;
 }
 
 export interface ManagedImportBatchReport {

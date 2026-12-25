@@ -27,9 +27,10 @@ function ReportRow({ result }: { result: ManagedImportItemResult }) {
         {!result.success && (
           <Notice tone={halfDone ? "warning" : "danger"}>{failureText(result)}</Notice>
         )}
+        {result.warning && <Notice tone="warning">{result.warning}</Notice>}
         {halfDone && (
           <p className="text-sm text-dim">
-            檔案已經在素材庫的資料夾裡，但是還沒有素材資料。請開啟位置看看檔案，再加入一次。
+            檔案已經在素材庫的資料夾裡，但是還沒有素材資料。把它拖進來再加入一次就好。
           </p>
         )}
         <p className="text-sm text-dim select-text [overflow-wrap:anywhere]">

@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import {
   applyRulesToAll,
+  conflictStrategyOf,
   draftName,
   draftsForPaths,
   draftToInput,
@@ -12,7 +13,9 @@ import {
   mergePaths,
   nextUnconfirmed,
   overwritingDrafts,
+  pathsAfterImport,
   reportTitle,
+  sharedTargets,
   sourceKind,
   type BatchDraft,
 } from "./drafts.ts";
@@ -35,6 +38,13 @@ const result = (success: boolean, stage: "preflight" | "fileOperation" | "dbReco
   operation: "move",
   failureStage: stage,
   message: "",
+  warning: null,
+});
+const preview = (path: string, conflict: boolean, targetPath: string | null = path) => ({
+  sourcePath: path,
+  targetPath,
+  conflict,
+  message: null,
 });
 
 test("dropping more files keeps what was typed for the first ones", () => {
@@ -68,11 +78,12 @@ test("the name is the typed one, else the file's", () => {
 test("empty fields are sent as nothing, the ZIP rule only for a ZIP", () => {
   const [zip, folder] = drafts("D:/a.zip", "D:/b");
   assert.deepEqual(
-    [draftToInput(zip).archiveStrategy, draftToInput(folder).archiveStrategy],
+    [draftToInput(zip, "cancel").archiveStrategy, draftToInput(folder, "cancel").archiveStrategy],
     ["keepArchive", null],
   );
-  const input = draftToInput({ ...zip, note: "  ", boothUrl: " https://booth.pm/1 ", relatedLinks: [{ label: "", url: "" }] });
+  const input = draftToInput({ ...zip, note: "  ", boothUrl: " https://booth.pm/1 ", relatedLinks: [{ label: "", url: "" }] }, "rename");
   assert.deepEqual([input.note, input.boothUrl, input.relatedLinks], [null, "https://booth.pm/1", []]);
+  assert.equal(input.conflictStrategy, "rename");
 });
 
 test("one set of rules reaches every draft and leaves the rest alone", () => {
@@ -89,6 +100,49 @@ test("one set of rules reaches every draft and leaves the rest alone", () => {
   assert.equal(applyRulesToAll(list, list[1], false)[0].archiveStrategy, "extract");
 });
 
+test("a rule for all takes back what was decided about another target", () => {
+  const list = drafts("D:/a.zip", "D:/b.zip").map((draft) => ({
+    ...draft,
+    conflictStrategy: "overwrite" as const,
+  }));
+  const strategies = (from: BatchDraft) =>
+    applyRulesToAll(list, from, true).map((draft) => draft.conflictStrategy);
+  assert.deepEqual(strategies(list[0]), ["overwrite", "overwrite"]);
+  assert.deepEqual(strategies({ ...list[0], category: "avatar" }), ["cancel", "cancel"]);
+  assert.deepEqual(strategies({ ...list[0], archiveStrategy: "extract" }), ["cancel", "cancel"]);
+});
+
+test("files that would get the same name are found, and never replace each other", () => {
+  const list = change(drafts("a/Dress.zip", "b/Dress.zip", "c/Hat.zip"), 1, { conflictStrategy: "overwrite" });
+  const previews = {
+    "a/Dress.zip": preview("a/Dress.zip", false, "L:/Dress.zip"),
+    "b/Dress.zip": preview("b/Dress.zip", true, "L:/dress.ZIP"),
+    "c/Hat.zip": preview("c/Hat.zip", false, null),
+  };
+  const shared = sharedTargets(list, previews);
+  assert.deepEqual([...shared], ["a/Dress.zip", "b/Dress.zip"]);
+  assert.deepEqual(list.map((draft) => conflictStrategyOf(draft, previews, shared)), ["cancel", "cancel", "cancel"]);
+  assert.equal(conflictStrategyOf({ ...list[0], conflictStrategy: "rename" }, previews, shared), "rename");
+  assert.deepEqual(overwritingDrafts(list, previews), []);
+
+  const other = change(list, 0, { sourceInfo: unsupported("a/Dress.zip") });
+  assert.equal(sharedTargets(other, previews).size, 0);
+  assert.equal(sharedTargets(list, {}).size, 0);
+});
+
+test("a choice for a conflict that is not on screen is not sent", () => {
+  const [draft] = change(drafts("a"), 0, { conflictStrategy: "overwrite" });
+  assert.equal(conflictStrategyOf(draft, { a: preview("a", false) }, new Set()), "cancel");
+  assert.equal(conflictStrategyOf(draft, {}, new Set()), "cancel");
+  assert.equal(conflictStrategyOf(draft, { a: preview("a", true) }, new Set()), "overwrite");
+});
+
+test("files dropped during an import wait for the next one", () => {
+  assert.deepEqual(pathsAfterImport(["D:/a.zip", "D:/b.zip"], ["D:/a.zip"]), ["D:/b.zip"]);
+  assert.deepEqual(pathsAfterImport(["D:/A.ZIP"], ["D:/a.zip"]), []);
+  assert.deepEqual(pathsAfterImport([], []), []);
+});
+
 test("the next draft to look at is searched around the end", () => {
   let list = drafts("a", "b", "c");
   assert.equal(nextUnconfirmed(list, "a")?.sourcePath, "b");
@@ -103,7 +157,6 @@ test("the next draft to look at is searched around the end", () => {
 
 test("only a chosen overwrite with a real conflict replaces something", () => {
   const list = change(change(drafts("a", "b", "c"), 0, { conflictStrategy: "overwrite" }), 1, { conflictStrategy: "overwrite" });
-  const preview = (path: string, conflict: boolean) => ({ sourcePath: path, targetPath: path, conflict, message: null });
   const previews = { a: preview("a", true), b: preview("b", false), c: preview("c", true) };
   assert.deepEqual(overwritingDrafts(list, previews).map((draft) => draft.sourcePath), ["a"]);
   assert.deepEqual(overwritingDrafts(list, {}), []);

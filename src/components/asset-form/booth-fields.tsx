@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { FormField } from "@/components/ui/form-field";
 import { IconButton } from "@/components/ui/icon-button";
 import { Input } from "@/components/ui/input";
+import { Notice } from "@/components/ui/notice";
 import { Spinner } from "@/components/ui/spinner";
 
 type BoothFieldsProps = {
@@ -11,6 +12,7 @@ type BoothFieldsProps = {
   shopName: string;
   shopUrl: string;
   fetching: boolean;
+  fetchFailed: boolean;
   onBoothUrlChange: (boothUrl: string) => void;
   onShopNameChange: (shopName: string) => void;
   onShopUrlChange: (shopUrl: string) => void;
@@ -21,7 +23,7 @@ type BoothFieldsProps = {
 
 /** Address and shop of the product. Fetching fills in the shop, the picture, models and tags. */
 export function BoothFields(props: BoothFieldsProps) {
-  const hasUrl = Boolean(props.boothUrl.trim());
+  const canFetch = Boolean(props.boothUrl.trim()) && !props.fetching;
 
   return (
     <div className="space-y-5">
@@ -32,19 +34,24 @@ export function BoothFields(props: BoothFieldsProps) {
             aria-label="BOOTH 連結"
             placeholder="https://booth.pm/ja/items/"
             onChange={(event) => props.onBoothUrlChange(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              if (canFetch) props.onFetch();
+            }}
           />
           {props.onOpenBooth && (
             <IconButton
               label="開啟 BOOTH 連結"
               icon={<ArrowUpRight className="size-5" />}
               data-context-url={props.boothUrl.trim() || undefined}
-              disabled={!hasUrl}
+              disabled={!props.boothUrl.trim()}
               onClick={props.onOpenBooth}
             />
           )}
           <Button
             variant="quiet"
-            disabled={!hasUrl || props.fetching}
+            disabled={!canFetch}
             onClick={props.onFetch}
           >
             {props.fetching && <Spinner />}
@@ -52,6 +59,9 @@ export function BoothFields(props: BoothFieldsProps) {
           </Button>
         </div>
       </FormField>
+      {props.fetchFailed && (
+        <Notice tone="danger">抓不到這個商品的資訊，請檢查連結再試一次</Notice>
+      )}
       <div className="grid gap-5 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <FormField label="店家">
           <Input

@@ -12,6 +12,7 @@ import { ImportRulesFields, type ImportRules } from "@/components/asset-form/imp
 import { LibraryFolderButton } from "@/components/asset-form/library-folder";
 import { RelatedLinksEditor } from "@/components/asset-form/related-links-editor";
 import { AssetPicture, type PictureShape } from "@/components/library/asset-picture";
+import { ConfirmDialog } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { FormField } from "@/components/ui/form-field";
@@ -19,24 +20,31 @@ import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
 import { Textarea } from "@/components/ui/textarea";
 import { hasSensitiveTags } from "@/lib/sensitive-content";
-import { sourceName } from "@/lib/import-options";
+import { sourceName, targetText } from "@/lib/import-options";
+import { openLocation } from "@/lib/outside";
 import { useAssetStore } from "@/stores/asset-store";
-import type { Model, Tag } from "@/types";
+import type { ManagedImportItemResult, Model, Tag } from "@/types";
 
 type AddAssetForm = ReturnType<typeof useAddAssetForm>;
 
 function ZipContents({ form }: { form: AddAssetForm }) {
   if (!form.isZipPath) return null;
-  if (!form.zipContents) {
+  const contents = form.zipLook?.contents;
+  const failure = form.zipLook?.failure;
+  if (!contents) {
+    const reading = Boolean(form.zipLook) && !failure;
     return (
-      <Button
-        variant="quiet"
-        size="sm"
-        disabled={form.isLoadingZipContents}
-        onClick={() => void form.loadZipContents()}
-      >
-        {form.isLoadingZipContents ? "讀取中" : "看 ZIP 裡有什麼"}
-      </Button>
+      <div className="space-y-3">
+        <Button
+          variant="quiet"
+          size="sm"
+          disabled={reading}
+          onClick={() => void form.loadZipContents()}
+        >
+          {reading ? "讀取中" : "看 ZIP 裡有什麼"}
+        </Button>
+        {failure && <Notice tone="danger">讀不到裡面的檔案：{failure}</Notice>}
+      </div>
     );
   }
 
@@ -44,10 +52,10 @@ function ZipContents({ form }: { form: AddAssetForm }) {
     <div className="max-h-60 overflow-y-auto rounded-2xl bg-field p-4">
       <FileList
         entries={
-          form.zipContents.entries ??
-          form.zipContents.paths.map((path) => ({ path, isDirectory: false, sizeBytes: null }))
+          contents.entries ??
+          contents.paths.map((path) => ({ path, isDirectory: false, sizeBytes: null }))
         }
-        totalCount={form.zipContents.fileCount}
+        totalCount={contents.fileCount}
       />
     </div>
   );
@@ -111,6 +119,7 @@ function AddAssetFields({
         shopName={form.boothShopName}
         shopUrl={form.boothShopUrl}
         fetching={form.isFetchingProductInfo}
+        fetchFailed={form.isProductFetchFailed}
         onBoothUrlChange={form.setBoothUrl}
         onShopNameChange={form.setBoothShopName}
         onShopUrlChange={form.setBoothShopUrl}
@@ -186,7 +195,8 @@ export function AddAssetDialog() {
   const store = useAssetStore();
   const { models, tags, saving } = store;
   const rootPath = store.librarySettings?.rootPath ?? null;
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<ManagedImportItemResult | null>(null);
+  const [asking, setAsking] = useState(false);
   const form = useAddAssetForm({
     addModel: store.addModel,
     addTag: store.addTag,
@@ -198,7 +208,6 @@ export function AddAssetDialog() {
   });
   const close = () => {
     store.setAddAssetDialogOpen(false);
-    store.clearImportReport();
     setFailure(null);
     form.reset();
   };
@@ -209,63 +218,98 @@ export function AddAssetDialog() {
       const result = report?.results[0];
       if (!result) return;
       if (!result.success) {
-        setFailure(result.message);
+        setFailure(result);
+        // The file is in the library already; trying again only has to record it.
+        if (result.finalPath) form.setFilePath(result.finalPath);
         return;
       }
       close();
-      if (result.asset) store.selectAsset(result.asset.id);
+      if (result.warning) store.setNotice(result.warning);
+      if (result.asset && !store.unsavedEdit) store.selectAsset(result.asset.id);
     } catch {
       // The store owns the visible error message.
     }
   };
 
+  const overwriting =
+    Boolean(form.targetPreview?.conflict) && form.conflictStrategy === "overwrite";
+
   return (
-    <Dialog
-      open={store.isAddAssetDialogOpen}
-      onOpenChange={(open) => (open ? store.setAddAssetDialogOpen(true) : close())}
-    >
-      <DialogContent full>
-        {rootPath ? (
-          <form
-            className="flex min-h-0 flex-1"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (form.canSubmit && !saving) void submit();
-            }}
-          >
-            <div className="flex w-[clamp(560px,52vw,760px)] shrink-0 flex-col">
-              <div className="min-h-0 flex-1 space-y-7 overflow-y-auto pt-9 pr-8 pb-10 pl-(--edge) [scrollbar-gutter:stable]">
-                <DialogTitle>加入素材</DialogTitle>
-                <AddAssetFields form={form} models={models} tags={tags} rootPath={rootPath} />
+    <>
+      <Dialog
+        open={store.isAddAssetDialogOpen}
+        onOpenChange={(open) => {
+          if (open) store.setAddAssetDialogOpen(true);
+          else if (!saving) close();
+        }}
+      >
+        <DialogContent full>
+          {rootPath ? (
+            <form
+              className="flex min-h-0 flex-1"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!form.canSubmit || saving) return;
+                if (overwriting) setAsking(true);
+                else void submit();
+              }}
+            >
+              <div className="flex w-[clamp(560px,52vw,760px)] shrink-0 flex-col">
+                <div className="min-h-0 flex-1 space-y-7 overflow-y-auto pt-9 pr-8 pb-10 pl-(--edge) [scrollbar-gutter:stable]">
+                  <DialogTitle>加入素材</DialogTitle>
+                  <AddAssetFields form={form} models={models} tags={tags} rootPath={rootPath} />
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-3 pt-4 pr-8 pb-12 pl-(--edge)">
+                  {failure && (
+                    <Notice tone="danger" className="w-full">
+                      {failure.message}
+                    </Notice>
+                  )}
+                  <Button type="submit" disabled={!form.canSubmit || saving}>
+                    {saving ? "加入中" : "加入"}
+                  </Button>
+                  <Button variant="quiet" disabled={saving} onClick={close}>
+                    取消
+                  </Button>
+                  {failure?.finalPath && (
+                    <Button
+                      variant="quiet"
+                      onClick={() => void openLocation(failure.finalPath ?? "")}
+                    >
+                      開啟位置
+                    </Button>
+                  )}
+                </div>
               </div>
-              <div className="flex shrink-0 flex-wrap items-center gap-3 pt-4 pr-8 pb-12 pl-(--edge)">
-                {failure && (
-                  <Notice tone="danger" className="w-full">
-                    {failure}
-                  </Notice>
-                )}
-                <Button type="submit" disabled={!form.canSubmit || saving}>
-                  {saving ? "加入中" : "加入"}
-                </Button>
-                <Button variant="quiet" onClick={close}>
-                  取消
-                </Button>
+              <div className="relative min-w-0 flex-1">
+                <ProductPicture form={form} tags={tags} />
+              </div>
+            </form>
+          ) : (
+            <div className="mt-auto px-(--edge) pb-12">
+              <DialogTitle className="text-display">素材庫要放在哪裡？</DialogTitle>
+              <p className="mt-3 text-title font-medium text-dim">加入的檔案都會放進這個資料夾</p>
+              <div className="mt-9">
+                <LibraryFolderButton first />
               </div>
             </div>
-            <div className="relative min-w-0 flex-1">
-              <ProductPicture form={form} tags={tags} />
-            </div>
-          </form>
-        ) : (
-          <div className="mt-auto px-(--edge) pb-12">
-            <DialogTitle className="text-display">素材庫要放在哪裡？</DialogTitle>
-            <p className="mt-3 text-title font-medium text-dim">加入的檔案都會放進這個資料夾</p>
-            <div className="mt-9">
-              <LibraryFolderButton first />
-            </div>
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
+          )}
+        </DialogContent>
+      </Dialog>
+      <ConfirmDialog
+        open={asking}
+        onOpenChange={setAsking}
+        title="要蓋掉舊的檔案嗎？"
+        description={
+          <span className="[overflow-wrap:anywhere]">{targetText(form.targetPreview, rootPath)}</span>
+        }
+        confirmLabel="蓋掉並加入"
+        danger
+        onConfirm={() => {
+          setAsking(false);
+          void submit();
+        }}
+      />
+    </>
   );
 }

@@ -6,6 +6,7 @@ import { useAssetStore } from "@/stores/asset-store";
 
 const noticeId = "asset-store-notice";
 const errorId = "asset-store-error";
+const backfillId = "booth-shop-backfill";
 
 /** Says what the store has done, where the screen itself does not show it. */
 export function AppNotifications() {
@@ -15,6 +16,7 @@ export function AppNotifications() {
   const progress = useAssetStore((state) => state.boothShopBackfillProgress);
   const clearError = useAssetStore((state) => state.clearError);
   const clearNotice = useAssetStore((state) => state.clearNotice);
+  const clearBackfillProgress = useAssetStore((state) => state.clearBackfillProgress);
 
   useEffect(() => {
     if (!error) return;
@@ -28,25 +30,35 @@ export function AppNotifications() {
   }, [clearError, error]);
 
   useEffect(() => {
-    if (backfilling) {
-      toast(<BoothShopBackfillProgressView progress={progress} />, {
-        id: noticeId,
-        duration: Infinity,
-      });
-      return;
-    }
     if (!notice) {
       toast.dismiss(noticeId);
       return;
     }
+    toast(notice, {
+      id: noticeId,
+      duration: 6000,
+      onDismiss: clearNotice,
+      onAutoClose: clearNotice,
+    });
+  }, [clearNotice, notice]);
 
-    const ending = { id: noticeId, duration: 6000, onDismiss: clearNotice, onAutoClose: clearNotice };
-    if (progress && progress.total > 0) {
-      toast(<BoothShopBackfillProgressView progress={progress} finished />, ending);
+  useEffect(() => {
+    if (backfilling) {
+      toast(<BoothShopBackfillProgressView progress={progress} />, {
+        id: backfillId,
+        duration: Infinity,
+      });
+    } else if (progress) {
+      toast(<BoothShopBackfillProgressView progress={progress} finished />, {
+        id: backfillId,
+        duration: 6000,
+        onDismiss: clearBackfillProgress,
+        onAutoClose: clearBackfillProgress,
+      });
     } else {
-      toast(notice, ending);
+      toast.dismiss(backfillId);
     }
-  }, [backfilling, clearNotice, notice, progress]);
+  }, [backfilling, clearBackfillProgress, progress]);
 
   return (
     <Toaster

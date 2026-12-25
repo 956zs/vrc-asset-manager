@@ -6,6 +6,7 @@ import {
   conflictOptions,
   operationOptions,
   targetText,
+  unpackOptions,
 } from "@/lib/import-options";
 import type {
   ArchiveStrategy,
@@ -26,6 +27,8 @@ type ImportRulesFieldsProps = {
   rules: ImportRules;
   isZip: boolean;
   preview: ImportTargetPreview | null | undefined;
+  /** Another file of the same import would get the same name. */
+  shared?: boolean;
   rootPath: string | null;
   onChange: (change: Partial<ImportRules>) => void;
 };
@@ -35,10 +38,12 @@ export function ImportRulesFields({
   rules,
   isZip,
   preview,
+  shared = false,
   rootPath,
   onChange,
 }: ImportRulesFieldsProps) {
   const target = targetText(preview, rootPath);
+  const unpacked = isZip && rules.archiveStrategy === "extract";
 
   return (
     <div className="space-y-5">
@@ -47,12 +52,12 @@ export function ImportRulesFields({
           label="種類"
           value={rules.category}
           options={categoryOptions}
-          onChange={(category) => onChange({ category })}
+          onChange={(category) => onChange({ category, conflictStrategy: "cancel" })}
         />
         <SegmentedField
           label="原本的檔案"
           value={rules.operation}
-          options={operationOptions}
+          options={unpacked ? unpackOptions : operationOptions}
           onChange={(operation) => onChange({ operation })}
         />
         {isZip && (
@@ -60,22 +65,32 @@ export function ImportRulesFields({
             label="ZIP"
             value={rules.archiveStrategy}
             options={archiveOptions}
-            onChange={(archiveStrategy) => onChange({ archiveStrategy })}
+            onChange={(archiveStrategy) =>
+              onChange({ archiveStrategy, conflictStrategy: "cancel" })
+            }
           />
         )}
       </div>
-      {target && (
-        <p className="text-sm text-dim select-text [overflow-wrap:anywhere]">
-          {preview?.targetPath ? `會放在 ${target}` : target}
-        </p>
+      {preview?.targetPath && preview.message ? (
+        <Notice tone="warning">{preview.message}</Notice>
+      ) : (
+        target && (
+          <p className="text-sm text-dim select-text [overflow-wrap:anywhere]">
+            {preview?.targetPath ? `會放在 ${target}` : target}
+          </p>
+        )
       )}
-      {preview?.conflict && (
+      {(preview?.conflict || shared) && (
         <div className="space-y-3">
-          <Notice tone="warning">素材庫裡已經有同名的檔案</Notice>
+          <Notice tone="warning">
+            {shared ? "這次加入的檔案裡有同名的" : "素材庫裡已經有同名的檔案"}
+          </Notice>
           <SegmentedField
             label="怎麼處理"
             value={rules.conflictStrategy}
-            options={conflictOptions}
+            options={
+              shared ? conflictOptions.filter(({ value }) => value !== "overwrite") : conflictOptions
+            }
             onChange={(conflictStrategy) => onChange({ conflictStrategy })}
           />
         </div>

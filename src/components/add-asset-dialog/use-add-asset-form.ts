@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   addEmptyRelatedLink,
@@ -10,14 +10,15 @@ import {
 } from "@/lib/asset-links";
 import {
   applyBoothProductInfo,
-  fetchBoothProductInfo,
   mergeBoothTagOrigins,
   mergeIds,
+  withProductInfo,
   type SuggestedBoothTagOrigins,
   type SuggestedBoothModel,
 } from "@/lib/booth-product-info";
 import { toggleId } from "@/lib/id-list";
 import { suggestedTagColor } from "@/lib/sensitive-content";
+import { useProductFetch } from "@/lib/use-product-fetch";
 import type {
   ArchiveStrategy,
   AssetCategory,
@@ -68,7 +69,7 @@ type LinkSetter = (
 ) => void;
 
 type AddAssetFormSetters = {
-  setDraftValues: (value: AddAssetFormValues) => void;
+  setDraftValues: Dispatch<SetStateAction<AddAssetFormValues>>;
   setDisplayName: (value: string) => void;
   setCategory: (value: AssetCategory) => void;
   setOperation: (value: ImportOperation) => void;
@@ -87,8 +88,14 @@ type AddAssetFormSetters = {
 
 type AddAssetFormState = AddAssetFormValues & AddAssetFormSetters;
 
+/** What is inside the ZIP at `path`; without contents and failure it is still being read. */
+type ZipLook = {
+  path: string;
+  contents: ZipContentList | null;
+  failure: string | null;
+};
+
 type AddAssetDerivedState = {
-  canSubmit: boolean;
   selectedModelIdSet: Set<number>;
   selectedTagIdSet: Set<number>;
 };
@@ -98,14 +105,15 @@ type AddAssetFormResultOptions = {
   addSuggestedTag: (tagName: string) => Promise<void>;
   browseFile: () => Promise<void>;
   browseFolder: () => Promise<void>;
+  canSubmit: boolean;
   derived: AddAssetDerivedState;
   draft: AddAssetFormState;
   fetchProductInfo: () => Promise<void>;
   isFetchingProductInfo: boolean;
-  isLoadingZipContents: boolean;
+  isProductFetchFailed: boolean;
   loadZipContents: () => Promise<void>;
   targetPreview: ImportTargetPreview | null;
-  zipContents: ZipContentList | null;
+  zipLook: ZipLook | null;
   relatedLinkActions: ReturnType<typeof createRelatedLinkActions>;
   reset: () => void;
   selectionActions: ReturnType<typeof createSelectionActions>;
@@ -117,26 +125,10 @@ type AddAssetFormResultOptions = {
 
 type SubmitActionOptions = {
   canSubmit: boolean;
+  conflict: boolean;
   draft: AddAssetFormValues;
   managedImportBatch: UseAddAssetFormInput["managedImportBatch"];
   reset: () => void;
-};
-
-type ProductInfoFetcherOptions = {
-  addSuggestedModels: (models: SuggestedBoothModel[]) => void;
-  addSuggestedTags: (tags: string[]) => void;
-  addSuggestedTagOrigins: (origins: SuggestedBoothTagOrigins) => void;
-  boothUrl: string;
-  currentTags: Tag[];
-  currentModels: Model[];
-  setDisplayName: (name: string) => void;
-  setBoothShopName: (name: string) => void;
-  setBoothShopUrl: (url: string) => void;
-  setIsFetchingProductInfo: (fetching: boolean) => void;
-  setSelectedModelIds: AddAssetFormSetters["setSelectedModelIds"];
-  setSelectedTagIds: AddAssetFormSetters["setSelectedTagIds"];
-  setThumbnailUrl: (url: string) => void;
-  shouldFillDisplayName: boolean;
 };
 
 type SuggestedModelActionOptions = {
@@ -168,13 +160,16 @@ const emptyAddAssetFormValues: AddAssetFormValues = {
   relatedLinks: [],
 };
 
-function toManagedImportInput(draft: AddAssetFormValues): ManagedImportItemInput {
+function toManagedImportInput(
+  draft: AddAssetFormValues,
+  conflict: boolean,
+): ManagedImportItemInput {
   return {
     sourcePath: draft.filePath.trim(),
     category: draft.category,
     operation: draft.operation,
     archiveStrategy: isZipPath(draft.filePath) ? draft.archiveStrategy : null,
-    conflictStrategy: draft.conflictStrategy,
+    conflictStrategy: conflict ? draft.conflictStrategy : "cancel",
     displayName: draft.displayName.trim() || null,
     boothUrl: draft.boothUrl.trim() || null,
     boothShopName: draft.boothShopName.trim() || null,
@@ -220,7 +215,9 @@ function useAddAssetFormState(): AddAssetFormState {
     setOperation: (value) => setField("operation", value),
     setArchiveStrategy: (value) => setField("archiveStrategy", value),
     setConflictStrategy: (value) => setField("conflictStrategy", value),
-    setFilePath: (value) => setField("filePath", value),
+    // What to do with a file of the same name was decided for the file before.
+    setFilePath: (value) =>
+      setDraftValues((current) => ({ ...current, filePath: value, conflictStrategy: "cancel" })),
     setBoothUrl: (value) => setField("boothUrl", value),
     setBoothShopName: (value) => setField("boothShopName", value),
     setBoothShopUrl: (value) => setField("boothShopUrl", value),
@@ -243,7 +240,6 @@ function useAddAssetDerivedState(draft: AddAssetFormState): AddAssetDerivedState
   );
 
   return {
-    canSubmit: draft.filePath.trim().length > 0,
     selectedModelIdSet,
     selectedTagIdSet,
   };
@@ -294,61 +290,6 @@ async function browseAssetPath(
   setSelectedPath(selected, setFilePath);
 }
 
-function createProductInfoFetcher({
-  addSuggestedModels,
-  addSuggestedTags,
-  addSuggestedTagOrigins,
-  boothUrl,
-  currentModels,
-  currentTags,
-  setDisplayName,
-  setBoothShopName,
-  setBoothShopUrl,
-  setIsFetchingProductInfo,
-  setSelectedModelIds,
-  setSelectedTagIds,
-  setThumbnailUrl,
-  shouldFillDisplayName,
-}: ProductInfoFetcherOptions) {
-  return async () => {
-    if (!boothUrl.trim()) {
-      return;
-    }
-    setIsFetchingProductInfo(true);
-    try {
-      const info = await fetchBoothProductInfo(boothUrl);
-
-      if (!info) {
-        return;
-      }
-
-      if (info.thumbnailUrl) {
-        setThumbnailUrl(info.thumbnailUrl);
-      }
-      if (info.shopName) {
-        setBoothShopName(info.shopName);
-      }
-      if (info.shopUrl) {
-        setBoothShopUrl(info.shopUrl);
-      }
-      if (shouldFillDisplayName && info.title) {
-        setDisplayName(info.title);
-      }
-
-      const applied = applyBoothProductInfo(info, currentModels, currentTags);
-      setSelectedModelIds((current) => mergeIds(current, applied.matchedModelIds));
-      setSelectedTagIds((current) => mergeIds(current, applied.matchedTagIds));
-      addSuggestedModels(applied.suggestedModels);
-      addSuggestedTags(applied.suggestedTags);
-      addSuggestedTagOrigins(applied.suggestedTagOrigins);
-    } catch (error) {
-      console.warn("Failed to fetch BOOTH product info", error);
-    } finally {
-      setIsFetchingProductInfo(false);
-    }
-  };
-}
-
 function createSuggestedModelAction({
   addModel,
   removeSuggestedModel,
@@ -375,6 +316,7 @@ function createSuggestedTagAction({
 
 function createSubmitAction({
   canSubmit,
+  conflict,
   draft,
   managedImportBatch,
   reset,
@@ -383,7 +325,7 @@ function createSubmitAction({
     if (!canSubmit) {
       return;
     }
-    const report = await managedImportBatch([toManagedImportInput(draft)]);
+    const report = await managedImportBatch([toManagedImportInput(draft, conflict)]);
     if (report.succeeded > 0) {
       reset();
     }
@@ -396,14 +338,15 @@ function createAddAssetFormResult({
   addSuggestedTag,
   browseFile,
   browseFolder,
+  canSubmit,
   derived,
   draft,
   fetchProductInfo,
   isFetchingProductInfo,
-  isLoadingZipContents,
+  isProductFetchFailed,
   loadZipContents,
   targetPreview,
-  zipContents,
+  zipLook,
   relatedLinkActions,
   reset,
   selectionActions,
@@ -430,10 +373,10 @@ function createAddAssetFormResult({
     selectedModelIdSet: derived.selectedModelIdSet,
     selectedTagIdSet: derived.selectedTagIdSet,
     isFetchingProductInfo,
-    isLoadingZipContents,
+    isProductFetchFailed,
     targetPreview,
-    zipContents,
-    canSubmit: derived.canSubmit,
+    zipLook,
+    canSubmit,
     setDisplayName: draft.setDisplayName,
     setCategory: draft.setCategory,
     setOperation: draft.setOperation,
@@ -473,23 +416,31 @@ export function useAddAssetForm({
   previewManagedImportTarget,
   tags,
 }: UseAddAssetFormInput) {
-  const [isFetchingProductInfo, setIsFetchingProductInfo] = useState(false);
-  const [isLoadingZipContents, setIsLoadingZipContents] = useState(false);
+  const product = useProductFetch();
   const [targetPreview, setTargetPreview] = useState<ImportTargetPreview | null>(null);
-  const [zipContents, setZipContents] = useState<ZipContentList | null>(null);
+  /** The target that the preview on screen belongs to. */
+  const [previewedKey, setPreviewedKey] = useState<string | null>(null);
+  const [zipLook, setZipLook] = useState<ZipLook | null>(null);
   const [suggestedModels, setSuggestedModels] = useState<SuggestedBoothModel[]>([]);
   const [suggestedTags, setSuggestedTags] = useState<string[]>([]);
   const [suggestedTagOrigins, setSuggestedTagOrigins] =
     useState<SuggestedBoothTagOrigins>({});
   const draft = useAddAssetFormState();
   const derived = useAddAssetDerivedState(draft);
+  const targetKey = [draft.category, draft.archiveStrategy, draft.filePath].join("|");
+  const canSubmit =
+    draft.filePath.trim().length > 0 &&
+    previewedKey === targetKey &&
+    product.state !== "loading";
   const reset = () => {
+    product.forget();
     draft.setDraftValues(emptyAddAssetFormValues);
     setSuggestedModels([]);
     setSuggestedTags([]);
     setSuggestedTagOrigins({});
     setTargetPreview(null);
-    setZipContents(null);
+    setPreviewedKey(null);
+    setZipLook(null);
   };
   useEffect(() => {
     let active = true;
@@ -514,21 +465,33 @@ export function useAddAssetForm({
           conflict: false,
           message: error instanceof Error ? error.message : String(error),
         });
+      })
+      .finally(() => {
+        if (active) setPreviewedKey(targetKey);
       });
 
     return () => {
       active = false;
     };
-  }, [draft.filePath, draft.category, draft.archiveStrategy, previewManagedImportTarget]);
-  const loadZipContentList = async () => {
-    if (!isZipPath(draft.filePath)) {
+  }, [
+    draft.filePath,
+    draft.category,
+    draft.archiveStrategy,
+    previewManagedImportTarget,
+    targetKey,
+  ]);
+  const loadZipContents = async () => {
+    const path = draft.filePath;
+    if (!isZipPath(path)) {
       return;
     }
-    setIsLoadingZipContents(true);
+    const show = (look: Omit<ZipLook, "path">) =>
+      setZipLook((current) => (current?.path === path ? { path, ...look } : current));
+    setZipLook({ path, contents: null, failure: null });
     try {
-      setZipContents(await listZipContents(draft.filePath));
-    } finally {
-      setIsLoadingZipContents(false);
+      show({ contents: await listZipContents(path), failure: null });
+    } catch (error) {
+      show({ contents: null, failure: error instanceof Error ? error.message : String(error) });
     }
   };
   const selectionActions = createSelectionActions(draft);
@@ -585,22 +548,18 @@ export function useAddAssetForm({
         return next;
       });
     };
-  const fetchProductInfo = createProductInfoFetcher({
-    addSuggestedModels,
-    addSuggestedTags,
-    addSuggestedTagOrigins,
-    boothUrl: draft.boothUrl,
-    currentModels: models,
-    currentTags: tags,
-    setDisplayName: draft.setDisplayName,
-    setBoothShopName: draft.setBoothShopName,
-    setBoothShopUrl: draft.setBoothShopUrl,
-    setIsFetchingProductInfo,
-    setSelectedModelIds: draft.setSelectedModelIds,
-    setSelectedTagIds: draft.setSelectedTagIds,
-    setThumbnailUrl: draft.setThumbnailUrl,
-    shouldFillDisplayName: draft.displayName.trim().length === 0,
-  });
+  const fetchProductInfo = () =>
+    product.fetchProduct(draft.boothUrl, (info) => {
+      const applied = applyBoothProductInfo(info, models, tags);
+      draft.setDraftValues((current) => ({
+        ...withProductInfo(current, info),
+        selectedModelIds: mergeIds(current.selectedModelIds, applied.matchedModelIds),
+        selectedTagIds: mergeIds(current.selectedTagIds, applied.matchedTagIds),
+      }));
+      addSuggestedModels(applied.suggestedModels);
+      addSuggestedTags(applied.suggestedTags);
+      addSuggestedTagOrigins(applied.suggestedTagOrigins);
+    });
   const addSuggestedModel = createSuggestedModelAction({
     addModel,
     removeSuggestedModel,
@@ -614,7 +573,8 @@ export function useAddAssetForm({
   const browseFile = () => browseAssetPath(false, draft.filePath, draft.setFilePath);
   const browseFolder = () => browseAssetPath(true, draft.filePath, draft.setFilePath);
   const submit = createSubmitAction({
-    canSubmit: derived.canSubmit,
+    canSubmit,
+    conflict: Boolean(targetPreview?.conflict),
     draft,
     managedImportBatch,
     reset,
@@ -625,14 +585,21 @@ export function useAddAssetForm({
     addSuggestedTag,
     browseFile,
     browseFolder,
+    canSubmit,
     derived,
-    draft,
+    draft: {
+      ...draft,
+      setBoothUrl: (boothUrl) => {
+        product.forget();
+        draft.setBoothUrl(boothUrl);
+      },
+    },
     fetchProductInfo,
-    isFetchingProductInfo,
-    isLoadingZipContents,
-    loadZipContents: loadZipContentList,
+    isFetchingProductInfo: product.state === "loading",
+    isProductFetchFailed: product.state === "failed",
+    loadZipContents,
     targetPreview,
-    zipContents,
+    zipLook: zipLook?.path === draft.filePath ? zipLook : null,
     relatedLinkActions,
     reset,
     selectionActions,

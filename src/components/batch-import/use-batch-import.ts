@@ -2,12 +2,14 @@ import { useEffect, useMemo, useState } from "react";
 
 import {
   applyRulesToAll,
+  conflictStrategyOf,
   draftsForPaths,
   draftToInput,
   isSupported,
   mergeByName,
   nextUnconfirmed,
   overwritingDrafts,
+  sharedTargets,
   sourceKind,
   type BatchDraft,
 } from "@/components/batch-import/drafts";
@@ -16,11 +18,14 @@ import {
   fetchBoothProductInfo,
   mergeBoothTagOrigins,
   mergeIds,
+  withProductInfo,
   type SuggestedBoothModel,
 } from "@/lib/booth-product-info";
 import { suggestedTagColor } from "@/lib/sensitive-content";
 import { useAssetStore } from "@/stores/asset-store";
 import type { ImportTargetPreview, SourceContentList } from "@/types";
+
+type DraftPatch = Partial<BatchDraft> | ((draft: BatchDraft) => Partial<BatchDraft>);
 
 type BatchImportInput = {
   open: boolean;
@@ -40,8 +45,11 @@ export function useBatchImport({ open, paths }: BatchImportInput) {
   const [previews, setPreviews] = useState<Record<string, ImportTargetPreview>>({});
   const [contents, setContents] = useState<Record<string, SourceContentList>>({});
   const [contentsPath, setContentsPath] = useState<string | null>(null);
+  const [contentsFailure, setContentsFailure] = useState<string | null>(null);
+  /** The targets that the previews on screen belong to. */
+  const [previewedKey, setPreviewedKey] = useState<string | null>(null);
 
-  const change = (path: string, patch: Partial<BatchDraft> | ((draft: BatchDraft) => Partial<BatchDraft>)) =>
+  const change = (path: string, patch: DraftPatch) =>
     setDrafts((list) =>
       list.map((draft) =>
         draft.sourcePath === path
@@ -104,13 +112,16 @@ export function useBatchImport({ open, paths }: BatchImportInput) {
       BatchDraft["category"],
       BatchDraft["archiveStrategy"] | null,
     ][];
-    for (const [path, category, archiveStrategy] of targets) {
+    const asked = targets.map(([path, category, archiveStrategy]) =>
       previewManagedImportTarget(path, category, archiveStrategy)
         .then((preview) => {
           if (active) setPreviews((known) => ({ ...known, [path]: preview }));
         })
-        .catch(() => undefined);
-    }
+        .catch(() => undefined),
+    );
+    void Promise.all(asked).then(() => {
+      if (active) setPreviewedKey(targetKey);
+    });
     return () => {
       active = false;
     };
@@ -120,6 +131,8 @@ export function useBatchImport({ open, paths }: BatchImportInput) {
     drafts.find((draft) => draft.sourcePath === currentPath) ?? drafts[0] ?? null;
   const ready = useMemo(() => drafts.filter(isSupported), [drafts]);
   const waiting = ready.filter((draft) => !draft.confirmed).length;
+  const shared = useMemo(() => sharedTargets(drafts, previews), [drafts, previews]);
+  const strategyOf = (draft: BatchDraft) => conflictStrategyOf(draft, previews, shared);
 
   const confirm = () => {
     if (!current || !isSupported(current)) return;
@@ -137,31 +150,34 @@ export function useBatchImport({ open, paths }: BatchImportInput) {
 
   const showContents = async (path: string) => {
     setContentsPath(path);
+    setContentsFailure(null);
     if (contents[path]) return;
     try {
       const list = await store.listImportSourceContents(path);
       setContents((known) => ({ ...known, [path]: list }));
-    } catch {
-      setContentsPath((shown) => (shown === path ? null : shown));
+    } catch (error) {
+      setContentsFailure(error instanceof Error ? error.message : String(error));
     }
   };
 
   const fetchBooth = async ({ sourcePath, boothUrl }: BatchDraft) => {
     if (!boothUrl.trim()) return;
 
+    /** An answer for a link that has been changed since is of no use. */
+    const changeWhileSame = (patch: DraftPatch) =>
+      change(sourcePath, (draft) =>
+        draft.boothUrl !== boothUrl ? {} : typeof patch === "function" ? patch(draft) : patch,
+      );
     change(sourcePath, { boothFetch: "loading" });
     try {
       const info = await fetchBoothProductInfo(boothUrl);
       if (!info) {
-        change(sourcePath, { boothFetch: "failed" });
+        changeWhileSame({ boothFetch: "failed" });
         return;
       }
       const applied = applyBoothProductInfo(info, models, tags);
-      change(sourcePath, (draft) => ({
-        displayName: draft.displayName.trim() ? draft.displayName : (info.title ?? ""),
-        thumbnailUrl: info.thumbnailUrl ?? draft.thumbnailUrl,
-        boothShopName: info.shopName ?? draft.boothShopName,
-        boothShopUrl: info.shopUrl ?? draft.boothShopUrl,
+      changeWhileSame((draft) => ({
+        ...withProductInfo(draft, info),
         modelIds: mergeIds(draft.modelIds, applied.matchedModelIds),
         tagIds: mergeIds(draft.tagIds, applied.matchedTagIds),
         suggestedModels: mergeByName(
@@ -177,7 +193,7 @@ export function useBatchImport({ open, paths }: BatchImportInput) {
         boothFetch: "idle",
       }));
     } catch {
-      change(sourcePath, { boothFetch: "failed" });
+      changeWhileSame({ boothFetch: "failed" });
     }
   };
 
@@ -221,8 +237,14 @@ export function useBatchImport({ open, paths }: BatchImportInput) {
     previews,
     contents,
     contentsPath,
+    contentsFailure,
     readyCount: ready.length,
     waiting,
+    /** Still finding out where the files go or what the products are. */
+    looking:
+      previewedKey !== targetKey || ready.some((draft) => draft.boothFetch === "loading"),
+    shared,
+    conflictStrategyOf: strategyOf,
     overwriting: overwritingDrafts(drafts, previews),
     select: setCurrentPath,
     change,
@@ -236,7 +258,8 @@ export function useBatchImport({ open, paths }: BatchImportInput) {
     fetchBooth,
     addSuggestedModel,
     addSuggestedTag,
-    submit: () => store.managedImportBatch(ready.map(draftToInput)),
+    submit: () =>
+      store.managedImportBatch(ready.map((draft) => draftToInput(draft, strategyOf(draft)))),
   };
 }
 

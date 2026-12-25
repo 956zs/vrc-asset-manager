@@ -9,7 +9,7 @@ import { AppHeader, type MainView } from "@/components/app-header";
 import { AppNotifications } from "@/components/app-notifications";
 import { AssetRelatedDialog } from "@/components/asset-related-dialog";
 import { BatchImportDialog } from "@/components/batch-import/batch-import-dialog";
-import { mergePaths } from "@/components/batch-import/drafts";
+import { mergePaths, pathsAfterImport } from "@/components/batch-import/drafts";
 import { CommandPalette } from "@/components/command-palette/command-palette";
 import { FilterDialog } from "@/components/filter/filter-dialog";
 import { LibraryView } from "@/components/library/library-view";
@@ -22,6 +22,7 @@ import { isTauriRuntime } from "@/lib/tauri-runtime";
 import { useFileDrop } from "@/lib/use-file-drop";
 import { useReleaseNotesController } from "@/lib/use-release-notes";
 import { selectSelectedAsset, useAssetStore } from "@/stores/asset-store";
+import type { ManagedImportBatchReport } from "@/types";
 
 function DesktopOnlyScreen() {
   return (
@@ -43,15 +44,17 @@ function DropScreen() {
 function DesktopApp() {
   const loadAll = useAssetStore((state) => state.loadAll);
   const libraryOpened = useAssetStore((state) => state.librarySettings !== null);
+  const leaveEdit = useAssetStore((state) => state.leaveEdit);
   const onStage = useAssetStore((state) => selectSelectedAsset(state) !== null);
   const [view, setView] = useState<MainView>("assets");
   const [editing, setEditing] = useState(false);
   const [open, setOpen] = useState<"filters" | "settings" | "shortcuts" | "commands" | null>(null);
   const [importPaths, setImportPaths] = useState<string[]>([]);
   const [importOpen, setImportOpen] = useState(false);
+  const [importReport, setImportReport] = useState<ManagedImportBatchReport | null>(null);
   const releaseNotes = useReleaseNotesController();
   const showAssets = () => setView("assets");
-  const showVcc = () => setView("vcc");
+  const showVcc = () => leaveEdit(() => setView("vcc"));
   const changeOpen = (name: NonNullable<typeof open>) => (next: boolean) =>
     setOpen((current) => (next ? name : current === name ? null : current));
 
@@ -62,8 +65,8 @@ function DesktopApp() {
   // The program starts with a picture, not with a list.
   useLayoutEffect(() => {
     if (!libraryOpened) return;
-    const { assets, selectedAssetId, selectAsset } = useAssetStore.getState();
-    if (selectedAssetId === null && assets[0]) selectAsset(assets[0].id);
+    const { assets, filters, selectedAssetId, selectAsset } = useAssetStore.getState();
+    if (selectedAssetId === null && !filters.search && assets[0]) selectAsset(assets[0].id);
   }, [libraryOpened]);
 
   useAppShortcuts({
@@ -74,6 +77,7 @@ function DesktopApp() {
     openHelp: () => setOpen("shortcuts"),
   });
   const dragging = useFileDrop((paths) => {
+    setImportReport(null);
     setImportPaths((current) => mergePaths(current, paths));
     setImportOpen(true);
     setView("assets");
@@ -121,6 +125,11 @@ function DesktopApp() {
       <BatchImportDialog
         open={importOpen}
         paths={importPaths}
+        report={importReport}
+        onReport={(report, added = []) => {
+          setImportReport(report);
+          setImportPaths((current) => pathsAfterImport(current, added));
+        }}
         onOpenChange={(next) => {
           setImportOpen(next);
           if (!next) setImportPaths([]);

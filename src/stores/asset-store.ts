@@ -1,6 +1,6 @@
-import { invokeTauri } from "@/lib/tauri-runtime";
+import { invokeTauri } from "../lib/tauri-runtime.ts";
 import { create, type StateCreator } from "zustand";
-import { toggleId } from "@/lib/id-list";
+import { toggleId } from "../lib/id-list.ts";
 import type {
   Asset,
   AssetCategory,
@@ -94,6 +94,10 @@ export type AssetStore = {
   editingTag: Tag | null;
   editingAssetRequestId: number | null;
   relatedAssetSearchId: number | null;
+  /** The form of the asset on screen holds something that is not saved. */
+  unsavedEdit: boolean;
+  /** What was asked for while it did; waits for an answer. */
+  waitingToLeave: (() => void) | null;
   loading: boolean;
   saving: boolean;
   boothShopBackfilling: boolean;
@@ -103,14 +107,14 @@ export type AssetStore = {
   notice: string | null;
   boothShopBackfillProgress: BoothShopBackfillProgress | null;
   librarySettings: LibrarySettings | null;
-  importReport: ManagedImportBatchReport | null;
   loadAll: () => Promise<void>;
   loadAssets: () => Promise<void>;
   loadLibrarySettings: () => Promise<void>;
   getAllAssets: () => Promise<Asset[]>;
   clearError: () => void;
+  setNotice: (notice: string) => void;
   clearNotice: () => void;
-  clearImportReport: () => void;
+  clearBackfillProgress: () => void;
   configureLibraryRoot: (rootPath: string) => Promise<void>;
   updateLibrarySettings: (input: UpdateLibrarySettingsInput) => Promise<void>;
   previewManagedImportTarget: (
@@ -154,6 +158,10 @@ export type AssetStore = {
   setAddTagDialogOpen: (open: boolean) => void;
   setEditingModel: (model: Model | null) => void;
   setEditingTag: (tag: Tag | null) => void;
+  setUnsavedEdit: (unsavedEdit: boolean) => void;
+  /** Does what leads away from the asset on screen, after a question if an edit would be lost. */
+  leaveEdit: (leave: () => void) => void;
+  answerLeaveEdit: (leave: boolean) => void;
   requestAssetEdit: (assetId: number) => void;
   clearAssetEditRequest: () => void;
   openRelatedAssetSearch: (assetId: number) => void;
@@ -177,6 +185,8 @@ type AssetStoreStateFields = Pick<
   | "editingTag"
   | "editingAssetRequestId"
   | "relatedAssetSearchId"
+  | "unsavedEdit"
+  | "waitingToLeave"
   | "loading"
   | "saving"
   | "boothShopBackfilling"
@@ -185,7 +195,6 @@ type AssetStoreStateFields = Pick<
   | "notice"
   | "boothShopBackfillProgress"
   | "librarySettings"
-  | "importReport"
 >;
 
 const defaultFilters: AssetFilters = {
@@ -212,6 +221,8 @@ const initialAssetStoreState: AssetStoreStateFields = {
   editingTag: null,
   editingAssetRequestId: null,
   relatedAssetSearchId: null,
+  unsavedEdit: false,
+  waitingToLeave: null,
   loading: false,
   saving: false,
   boothShopBackfilling: false,
@@ -220,10 +231,10 @@ const initialAssetStoreState: AssetStoreStateFields = {
   notice: null,
   boothShopBackfillProgress: null,
   librarySettings: null,
-  importReport: null,
 };
 
 let assetLoadGeneration = 0;
+let libraryLoadGeneration = 0;
 
 const nextAssetLoadGeneration = () => {
   assetLoadGeneration += 1;
@@ -378,6 +389,8 @@ export const selectSelectedAsset = (state: AssetStore) =>
 const createLoadActions = (set: AssetStoreSet, get: AssetStoreGet) => ({
   loadAll: async () => {
     const generation = nextAssetLoadGeneration();
+    libraryLoadGeneration += 1;
+    const libraryGeneration = libraryLoadGeneration;
     set({ loading: true, error: null });
     try {
       const [models, tags, assets, librarySettings] = await Promise.all([
@@ -387,23 +400,24 @@ const createLoadActions = (set: AssetStoreSet, get: AssetStoreGet) => ({
         invokeTauri<LibrarySettings>("get_library_settings"),
       ]);
       const shopOptions = await loadBackendShopOptions();
-      if (!isCurrentAssetLoad(generation)) return;
+      if (libraryGeneration !== libraryLoadGeneration) return;
 
+      // A search that was typed in the meantime has its own list on the way.
+      const list = isCurrentAssetLoad(generation) ? { assets, shopOptions, loading: false } : {};
       set({
         models: models.map(toModel),
         tags: tags.map(toTag),
-        assets,
-        shopOptions,
         librarySettings,
         loadFailure: null,
-        loading: false,
+        ...list,
       });
     } catch (error) {
-      if (!isCurrentAssetLoad(generation)) return;
-      const failure = errorState(error, { loading: false });
-      set(
-        get().librarySettings ? failure : { loading: false, loadFailure: failure.error },
-      );
+      if (libraryGeneration !== libraryLoadGeneration) return;
+      const message = toMessage(error);
+      set({
+        ...(get().librarySettings ? { error: message } : { loadFailure: message }),
+        ...(isCurrentAssetLoad(generation) ? { loading: false } : {}),
+      });
     }
   },
   loadAssets: async () => {
@@ -430,8 +444,9 @@ const createLoadActions = (set: AssetStoreSet, get: AssetStoreGet) => ({
 
 const createFilterActions = (set: AssetStoreSet, get: AssetStoreGet) => ({
   clearError: () => set({ error: null }),
-  clearNotice: () => set({ notice: null, boothShopBackfillProgress: null }),
-  clearImportReport: () => set({ importReport: null }),
+  setNotice: (notice: string) => set({ notice }),
+  clearNotice: () => set({ notice: null }),
+  clearBackfillProgress: () => set({ boothShopBackfillProgress: null }),
   configureLibraryRoot: async (rootPath: string) => {
     set({ saving: true, error: null });
     try {
@@ -477,16 +492,13 @@ const createFilterActions = (set: AssetStoreSet, get: AssetStoreGet) => ({
     return invokeTauri<SourceContentList>("list_import_source_contents", { sourcePath });
   },
   managedImportBatch: async (items: ManagedImportItemInput[]) => {
-    set({ saving: true, error: null, notice: null, importReport: null });
+    set({ saving: true, error: null, notice: null });
     try {
       const report = await invokeTauri<ManagedImportBatchReport>("managed_import_batch", {
         input: { items },
       });
       await get().loadAssets();
-      set({
-        saving: false,
-        importReport: report,
-      });
+      set({ saving: false });
       return report;
     } catch (error) {
       set(errorState(error, { saving: false }));
@@ -498,7 +510,6 @@ const createFilterActions = (set: AssetStoreSet, get: AssetStoreGet) => ({
       throw new Error("已經在補齊店家了");
     }
     set({
-      saving: true,
       boothShopBackfilling: true,
       error: null,
       notice: null,
@@ -520,25 +531,25 @@ const createFilterActions = (set: AssetStoreSet, get: AssetStoreGet) => ({
       unlisten = null;
       await get().loadAssets();
       set({
-        saving: false,
         boothShopBackfilling: false,
-        notice:
-          report.totalCandidates === 0 ? "每個素材都有店家了" : `補齊了 ${report.updated} 個素材的店家`,
-        boothShopBackfillProgress: {
-          total: report.totalCandidates,
-          current: report.totalCandidates,
-          updated: report.updated,
-          skipped: report.skipped,
-          failed: report.failed,
-        },
+        ...(report.totalCandidates === 0
+          ? { notice: "每個素材都有店家了", boothShopBackfillProgress: null }
+          : {
+              boothShopBackfillProgress: {
+                total: report.totalCandidates,
+                current: report.totalCandidates,
+                updated: report.updated,
+                skipped: report.skipped,
+                failed: report.failed,
+              },
+            }),
       });
       return report;
     } catch (error) {
       unlisten?.();
       set({
-        ...errorState(error, { saving: false }),
+        ...errorState(error),
         boothShopBackfilling: false,
-        notice: null,
         boothShopBackfillProgress: null,
       });
       throw error;
@@ -658,8 +669,9 @@ const createDeleteAssetAction = (set: AssetStoreSet, get: AssetStoreGet) => asyn
   set({ saving: true, error: null });
   try {
     await invokeTauri("delete_asset", { id });
+    if (get().selectedAssetId === id) set({ selectedAssetId: null });
     await get().loadAssets();
-    set({ selectedAssetId: null, saving: false });
+    set({ saving: false });
   } catch (error) {
     set(errorState(error, { saving: false }));
     throw error;
@@ -893,14 +905,28 @@ const createImportSaveAction = (set: AssetStoreSet, get: AssetStoreGet) => async
   }
 };
 
-const createDialogActions = (set: AssetStoreSet) => ({
+const createDialogActions = (set: AssetStoreSet, get: AssetStoreGet) => ({
   setAddAssetDialogOpen: (open: boolean) => set({ isAddAssetDialogOpen: open }),
   setAddModelDialogOpen: (open: boolean) => set({ isAddModelDialogOpen: open }),
   setAddTagDialogOpen: (open: boolean) => set({ isAddTagDialogOpen: open }),
   setEditingModel: (model: Model | null) => set({ editingModel: model }),
   setEditingTag: (tag: Tag | null) => set({ editingTag: tag }),
-  requestAssetEdit: (assetId: number) =>
-    set({ selectedAssetId: assetId, editingAssetRequestId: assetId }),
+  setUnsavedEdit: (unsavedEdit: boolean) => set({ unsavedEdit }),
+  leaveEdit: (leave: () => void) => {
+    if (get().unsavedEdit) set({ waitingToLeave: leave });
+    else leave();
+  },
+  answerLeaveEdit: (leave: boolean) => {
+    const { waitingToLeave } = get();
+    set(leave ? { waitingToLeave: null, unsavedEdit: false } : { waitingToLeave: null });
+    if (leave) waitingToLeave?.();
+  },
+  requestAssetEdit: (assetId: number) => {
+    set({ relatedAssetSearchId: null });
+    // The form of this asset is open already; opening it again would empty it.
+    if (get().unsavedEdit && get().selectedAssetId === assetId) return;
+    get().leaveEdit(() => set({ selectedAssetId: assetId, editingAssetRequestId: assetId }));
+  },
   clearAssetEditRequest: () => set({ editingAssetRequestId: null }),
   openRelatedAssetSearch: (assetId: number) => set({ relatedAssetSearchId: assetId }),
   closeRelatedAssetSearch: () => set({ relatedAssetSearchId: null }),
@@ -915,7 +941,7 @@ const createAssetStore = (set: AssetStoreSet, get: AssetStoreGet): AssetStore =>
   ...createTagActions(set, get),
   ...createReorderActions(set, get),
   ...createSaveActions(set, get),
-  ...createDialogActions(set),
+  ...createDialogActions(set, get),
 });
 
 export const useAssetStore = create<AssetStore>((set, get) =>

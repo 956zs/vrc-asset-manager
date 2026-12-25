@@ -68,6 +68,7 @@ export function AssetEditor(props: AssetEditorProps) {
           shopName={draft.editedBoothShopName}
           shopUrl={draft.editedBoothShopUrl}
           fetching={draft.isFetchingProductInfo}
+          fetchFailed={false}
           onBoothUrlChange={draft.setEditedBoothUrl}
           onShopNameChange={draft.setEditedBoothShopName}
           onShopUrlChange={draft.setEditedBoothShopUrl}

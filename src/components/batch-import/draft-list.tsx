@@ -10,11 +10,13 @@ type DraftListProps = {
   drafts: readonly BatchDraft[];
   current: BatchDraft | null;
   previews: Readonly<Record<string, ImportTargetPreview>>;
+  /** Paths of the drafts that would get the same name as another one. */
+  shared: ReadonlySet<string>;
   onSelect: (path: string) => void;
 };
 
 /** What was dropped, in order. Only the unusual gets a word of its own. */
-export function DraftList({ drafts, current, previews, onSelect }: DraftListProps) {
+export function DraftList({ drafts, current, previews, shared, onSelect }: DraftListProps) {
   const currentRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
@@ -25,7 +27,9 @@ export function DraftList({ drafts, current, previews, onSelect }: DraftListProp
     <ul className="space-y-1">
       {drafts.map((draft) => {
         const selected = draft.sourcePath === current?.sourcePath;
-        const conflict = isSupported(draft) && previews[draft.sourcePath]?.conflict;
+        const conflict =
+          isSupported(draft) &&
+          (previews[draft.sourcePath]?.conflict || shared.has(draft.sourcePath));
 
         return (
           <li key={draft.sourcePath}>
