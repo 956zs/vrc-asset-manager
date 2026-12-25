@@ -1,11 +1,11 @@
 use reqwest::header::{ACCEPT_LANGUAGE, COOKIE};
 use scraper::{Html, Selector};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use super::{db_error, CommandResult, HTTP_USER_AGENT};
+use super::{db_error, off_runtime, CommandResult, HTTP_USER_AGENT};
 
 const BOOTH_ADULT_COOKIE: &str = "adult=t";
 
@@ -26,18 +26,22 @@ fn fetch_booth_html(url: &str) -> CommandResult<Option<String>> {
         return Ok(None);
     }
 
+    off_runtime(|| download_page(trimmed)).map(Some)
+}
+
+fn download_page(url: &str) -> CommandResult<String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
         .user_agent(HTTP_USER_AGENT)
         .build()
         .map_err(db_error)?;
 
-    let mut request = client.get(trimmed).header(
+    let mut request = client.get(url).header(
         ACCEPT_LANGUAGE,
         "ja,en-US;q=0.8,en;q=0.7,zh-TW;q=0.6,zh;q=0.5",
     );
 
-    if is_booth_url(trimmed) {
+    if is_booth_url(url) {
         request = request.header(COOKIE, BOOTH_ADULT_COOKIE);
     }
 
@@ -46,7 +50,6 @@ fn fetch_booth_html(url: &str) -> CommandResult<Option<String>> {
         .and_then(|response| response.error_for_status())
         .map_err(db_error)?
         .text()
-        .map(Some)
         .map_err(db_error)
 }
 
@@ -555,9 +558,60 @@ pub fn fetch_product_info(url: &str) -> CommandResult<Option<BoothProductInfo>> 
     parse_product_info_with_url(&html, Some(url)).map(Some)
 }
 
-#[tauri::command]
+/// What BOOTH itself says about a product, where the page only allows a guess.
+#[derive(Debug, Deserialize)]
+struct ProductFacts {
+    is_adult: bool,
+    #[serde(default)]
+    tags: Vec<NamedFact>,
+    category: Option<NamedFact>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NamedFact {
+    name: String,
+}
+
+fn product_facts_url(url: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url.trim())
+        .ok()
+        .filter(|url| is_booth_url(url.as_str()))?;
+    let mut parts = url.path_segments()?.skip_while(|part| *part != "items");
+    parts.next()?;
+    let id = parts.next().map(|id| id.trim_end_matches(".json"))?;
+    let is_id = !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit());
+    is_id.then(|| format!("https://booth.pm/ja/items/{id}.json"))
+}
+
+fn use_facts(info: BoothProductInfo, facts: ProductFacts) -> BoothProductInfo {
+    let tags = facts
+        .tags
+        .into_iter()
+        .chain(facts.category)
+        .filter_map(|fact| clean_text(&fact.name))
+        .filter(|tag| is_useful_tag(tag))
+        .chain(facts.is_adult.then(|| "R18".to_string()))
+        .collect::<BTreeSet<_>>();
+
+    BoothProductInfo {
+        tags: tags.into_iter().collect(),
+        ..info
+    }
+}
+
+#[tauri::command(async)]
 pub fn fetch_booth_product_info(url: String) -> CommandResult<Option<BoothProductInfo>> {
-    fetch_product_info(&url)
+    let facts_url = product_facts_url(&url);
+    let (info, facts) = std::thread::scope(|scope| {
+        let facts = scope.spawn(|| download_page(&facts_url?).ok());
+        (fetch_product_info(&url), facts.join().ok().flatten())
+    });
+    let facts = facts.and_then(|json| serde_json::from_str::<ProductFacts>(&json).ok());
+
+    Ok(match (info?, facts) {
+        (Some(info), Some(facts)) => Some(use_facts(info, facts)),
+        (info, _) => info,
+    })
 }
 
 #[cfg(test)]

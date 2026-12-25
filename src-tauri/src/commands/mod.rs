@@ -62,6 +62,13 @@ pub(crate) fn normalize_tag_color(color: &str) -> String {
     }
 }
 
+/// The website client brings its own runtime, which must not start or end inside the one that runs
+/// the commands.
+pub(crate) fn off_runtime<T: Send>(task: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| scope.spawn(task).join())
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 pub(crate) fn db_error(error: impl std::fmt::Display) -> String {
     error.to_string()
 }

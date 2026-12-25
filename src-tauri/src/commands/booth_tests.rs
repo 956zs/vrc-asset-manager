@@ -406,3 +406,55 @@ fn falls_back_to_booth_shop_subdomain_url() {
     assert_eq!(info.shop_name.as_deref(), Some("ねこまる商店"));
     assert_eq!(info.shop_url.as_deref(), Some("https://nekomaru.booth.pm"));
 }
+
+#[test]
+fn a_product_says_itself_whether_it_is_for_adults() {
+    let html = r#"
+        <html><head>
+          <meta property="og:title" content="3D Avatar Fox">
+          <meta property="og:description" content="Terms: R-18 use is allowed. NSFW texture fixed, broken text fixed.">
+        </head></html>
+    "#;
+    let facts = |is_adult: bool| {
+        serde_json::from_value(serde_json::json!({
+            "is_adult": is_adult,
+            "tags": [{ "name": "VRChat" }, { "name": "オリジナル" }, { "name": "2024" }],
+            "category": { "name": "3Dキャラクター" }
+        }))
+        .expect("read facts")
+    };
+    let info = |is_adult| {
+        let info = parse_product_info(html).expect("parse page");
+        use_facts(info, facts(is_adult)).tags
+    };
+
+    assert_eq!(info(false), ["3Dキャラクター", "VRChat", "オリジナル"]);
+    assert_eq!(
+        info(true),
+        ["3Dキャラクター", "R18", "VRChat", "オリジナル"]
+    );
+}
+
+#[test]
+fn finds_the_facts_of_a_product_address() {
+    for url in [
+        "https://booth.pm/ja/items/6082686",
+        "https://booth.pm/en/items/6082686?utm=1",
+        " https://demo.booth.pm/items/6082686.json ",
+    ] {
+        assert_eq!(
+            product_facts_url(url).as_deref(),
+            Some("https://booth.pm/ja/items/6082686.json"),
+            "{url}"
+        );
+    }
+    for url in [
+        "https://example.com/ja/items/6082686",
+        "https://booth.pm/ja/items/abc",
+        "https://booth.pm/ja/items",
+        "https://demo.booth.pm/",
+        "",
+    ] {
+        assert_eq!(product_facts_url(url), None, "{url}");
+    }
+}
