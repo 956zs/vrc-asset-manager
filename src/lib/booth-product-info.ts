@@ -1,5 +1,5 @@
-import { invokeTauri } from "@/lib/tauri-runtime";
-import { sensitiveTagName } from "@/lib/sensitive-content";
+import { sensitiveTagName } from "./sensitive-content.ts";
+import { invokeTauri } from "./tauri-runtime.ts";
 import type { BoothProductInfo, Model, Tag } from "@/types";
 
 export type SuggestedBoothModel = {
@@ -635,18 +635,15 @@ const splitModelAliasText = (value: string) =>
     .map((alias) => alias.trim())
     .filter((alias) => alias.length > 0);
 
+/** Whole names only: Sion is not Sio, although it begins the same way. */
 const expandModelAliases = (aliases: string[]) => {
   const expanded = [...aliases];
-  const normalizedAliases = aliases.map(normalizeLookupText);
 
   for (const [left, right] of modelAliasPairs) {
-    const normalizedLeft = normalizeLookupText(left);
-    const normalizedRight = normalizeLookupText(right);
-
-    if (normalizedAliases.some((alias) => alias.includes(normalizedLeft))) {
+    if (aliases.some((alias) => matchesModelAlias(alias, left))) {
       expanded.push(right);
     }
-    if (normalizedAliases.some((alias) => alias.includes(normalizedRight))) {
+    if (aliases.some((alias) => matchesModelAlias(alias, right))) {
       expanded.push(left);
     }
   }
@@ -801,6 +798,23 @@ export const mergeIds = (currentIds: number[], nextIds: readonly number[]) => {
 
   return merged;
 };
+
+type ProductFields = Record<
+  "displayName" | "boothShopName" | "boothShopUrl" | "thumbnailUrl",
+  string
+>;
+
+/** What a product page fills into a form. A name that is already there stays. */
+export const withProductInfo = <TDraft extends ProductFields>(
+  draft: TDraft,
+  info: BoothProductInfo,
+): TDraft => ({
+  ...draft,
+  displayName: draft.displayName.trim() ? draft.displayName : (info.title ?? ""),
+  boothShopName: info.shopName ?? draft.boothShopName,
+  boothShopUrl: info.shopUrl ?? draft.boothShopUrl,
+  thumbnailUrl: info.thumbnailUrl ?? draft.thumbnailUrl,
+});
 
 export async function fetchBoothProductInfo(
   url: string,
