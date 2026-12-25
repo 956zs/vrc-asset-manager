@@ -438,6 +438,9 @@ fn export_smoke_save(db: &db::DbState, demo_root: &Path) -> PathBuf {
     .expect("write vcc settings");
 
     let export_path = demo_root.join("vrc-asset-manager-save.json");
+    let older_copy = demo_root.join("vrc-asset-manager-save_vcc_backup/vcc-local");
+    fs::create_dir_all(&older_copy).expect("create the backup of an older version");
+    fs::write(older_copy.join("settings.json"), "demo-access-key").expect("write older settings");
     let export_summary =
         commands::saves::export_save(export_path.to_string_lossy().to_string(), command_state(db))
             .expect("export save");

@@ -1,6 +1,6 @@
 use super::{
-    import_save, network_host, network_hosts, strip_access_data, url_without_access_data,
-    write_whole_file, SaveArchive,
+    import_save, network_host, network_hosts, remove_copied_vcc_settings, strip_access_data,
+    url_without_access_data, write_whole_file, SaveArchive,
 };
 use crate::{
     commands::{
@@ -97,6 +97,43 @@ fn the_vcc_backup_goes_without_access_data() {
             "path": r"C:\Projects\World"
         })
     );
+}
+
+#[test]
+fn the_copied_vcc_settings_of_an_older_backup_go_away() {
+    let dir = TestDir::new();
+    dir.write("backup/vcc-local/settings.json", "{}");
+    dir.write("backup/vcc-local/Repos/demo.json", "{}");
+    dir.write("backup/vcc-backup.json", "list");
+    dir.write("backup/notes.txt", "mine");
+    dir.write("vcc-local/settings.json", "elsewhere");
+
+    remove_copied_vcc_settings(&dir.path("backup")).expect("remove the copy");
+    remove_copied_vcc_settings(&dir.path("backup")).expect("nothing left to remove");
+
+    assert_eq!(
+        dir.files(""),
+        [
+            "backup/notes.txt=mine",
+            "backup/vcc-backup.json=list",
+            "vcc-local/settings.json=elsewhere",
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_an_older_backup_is_not_followed() {
+    let dir = TestDir::new();
+    dir.write("elsewhere/settings.json", "kept");
+    dir.write("backup/README.txt", "");
+    let link = dir.path("backup/vcc-local");
+    std::os::unix::fs::symlink(dir.path("elsewhere"), &link).expect("create link");
+
+    remove_copied_vcc_settings(&dir.path("backup")).expect("leave the link");
+
+    assert!(link.is_symlink());
+    assert_eq!(dir.files("elsewhere"), ["settings.json=kept"]);
 }
 
 #[test]

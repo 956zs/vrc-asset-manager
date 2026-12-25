@@ -534,6 +534,23 @@ fn url_without_access_data(text: &str) -> Option<String> {
     Some(url.to_string())
 }
 
+/// Versions up to 0.2.0-beta.5 also put a copy of VCC's own settings into this folder. An export to
+/// the same place takes it away; a link of that name is not theirs and stays.
+fn remove_copied_vcc_settings(backup_dir: &Path) -> CommandResult<()> {
+    let copy = backup_dir.join("vcc-local");
+    let is_folder = fs::symlink_metadata(&copy).is_ok_and(|metadata| metadata.is_dir());
+    if !is_folder {
+        return Ok(());
+    }
+
+    fs::remove_dir_all(&copy).map_err(|error| {
+        format!(
+            "存檔匯出了，但舊備份裡的 VCC 設定刪不掉，分享前請自己刪掉 {}：{error}",
+            copy.display()
+        )
+    })
+}
+
 fn write_vcc_backup_readme(backup_dir: &Path) -> CommandResult<()> {
     let readme = [
         "VRC Asset Manager - VCC backup bundle",
@@ -570,6 +587,7 @@ fn export_vcc_backup_bundle(
     strip_access_data(&mut manifest);
     let manifest_json = serde_json::to_string_pretty(&manifest).map_err(db_error)?;
     write_whole_file(&backup_dir.join("vcc-backup.json"), &manifest_json)?;
+    remove_copied_vcc_settings(&backup_dir)?;
     write_vcc_backup_readme(&backup_dir)?;
 
     Ok(VccBackupResult {
