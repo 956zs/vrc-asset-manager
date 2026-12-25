@@ -5,6 +5,7 @@ import { Notice } from "@/components/ui/notice";
 import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import { openLink } from "@/lib/outside";
+import { useAssetStore } from "@/stores/asset-store";
 
 type AppVersionProps = {
   version: string | null;
@@ -12,7 +13,10 @@ type AppVersionProps = {
 };
 
 export function AppVersion({ version, onOpenReleaseNotes }: AppVersionProps) {
-  const { state, percent, checkForUpdate, install, restart } = useAppUpdate(version);
+  const { state, percent, checkForUpdate, download, install } = useAppUpdate(version);
+  const saving = useAssetStore((store) => store.saving);
+  const waiting =
+    state.step === "checking" || state.step === "downloading" || state.step === "installing";
 
   return (
     <div className="space-y-6">
@@ -36,21 +40,21 @@ export function AppVersion({ version, onOpenReleaseNotes }: AppVersionProps) {
           <Progress aria-label="下載進度" value={percent} indeterminate={percent === null} />
         </div>
       )}
-      {state.step === "installed" && <p className="text-base">裝好了，重新開啟就是新版本</p>}
+      {(state.step === "ready" || state.step === "installing") && (
+        <p className="text-base">新版本下載好了</p>
+      )}
       {"error" in state && state.error && <Notice tone="danger">{state.error}</Notice>}
       <div className="flex flex-wrap gap-3">
         {state.step === "available" && (
-          <Button onClick={() => void install()}>下載並安裝</Button>
+          <Button onClick={() => void download()}>下載</Button>
         )}
-        {state.step === "installed" && (
-          <Button onClick={() => void restart()}>重新開啟</Button>
+        {(state.step === "ready" || state.step === "installing") && (
+          <Button disabled={waiting || saving} onClick={() => void install()}>
+            {state.step === "installing" ? "安裝中" : "安裝並重新開啟"}
+          </Button>
         )}
-        {state.step !== "available" && state.step !== "installed" && (
-          <Button
-            variant="quiet"
-            disabled={state.step === "checking" || state.step === "downloading"}
-            onClick={() => void checkForUpdate()}
-          >
+        {state.step !== "available" && state.step !== "ready" && state.step !== "installing" && (
+          <Button variant="quiet" disabled={waiting} onClick={() => void checkForUpdate()}>
             {state.step === "checking" && <Spinner />}
             {state.step === "checking" ? "檢查中" : "檢查更新"}
           </Button>
