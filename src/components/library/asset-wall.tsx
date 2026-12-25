@@ -27,6 +27,9 @@ export function wallTile(assetId: number) {
   return tile instanceof HTMLElement ? tile : null;
 }
 
+/** Read from the list item: what lies in it is only laid out near the screen. */
+const rowTop = (tile: HTMLElement) => (tile.closest("li") ?? tile).getBoundingClientRect().top;
+
 function moveFocus(event: KeyboardEvent<HTMLUListElement>) {
   const steps: Record<string, [across: number, down: number]> = {
     ArrowLeft: [-1, 0],
@@ -41,8 +44,8 @@ function moveFocus(event: KeyboardEvent<HTMLUListElement>) {
   const index = tiles.indexOf(document.activeElement as HTMLElement);
   if (index < 0) return;
 
-  const tops = tiles.map((tile) => tile.getBoundingClientRect().top);
-  const secondRow = tops.findIndex((top) => top !== tops[0]);
+  const firstTop = rowTop(tiles[0]);
+  const secondRow = tiles.findIndex((tile) => rowTop(tile) !== firstTop);
   const columns = secondRow < 0 ? tiles.length : secondRow;
   event.preventDefault();
   tiles[index + step[0] + step[1] * columns]?.focus();
