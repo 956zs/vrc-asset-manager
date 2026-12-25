@@ -108,7 +108,7 @@ function handleAlwaysAvailableShortcuts(
 ) {
   if (context.modifier && context.key === "/") {
     event.preventDefault();
-    actions.openHelp();
+    if (!context.dialogOpen) actions.openHelp();
     return true;
   }
   if (context.modifier && context.key === "k") {

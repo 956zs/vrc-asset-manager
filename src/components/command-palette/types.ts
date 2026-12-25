@@ -12,6 +12,8 @@ export type CommandPaletteItem = {
   sensitive?: boolean;
   accentColor?: string;
   keywords: string[];
+  /** Leads away from the asset on screen. */
+  leavesAsset?: boolean;
   onSelect: () => void | Promise<void>;
 };
 

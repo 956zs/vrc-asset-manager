@@ -248,6 +248,7 @@ function createAssetItem({
     thumbnailUrl: asset.thumbnail_url,
     sensitive: hasSensitiveAssetTags(asset),
     keywords: metadata.keywords,
+    leavesAsset: true,
     onSelect: () => {
       showAssets();
       selectAsset(asset.id);
@@ -269,6 +270,7 @@ function createModelItem({
     title: model.display_name || model.name,
     badge: String(assetCount),
     keywords: [model.name, model.display_name ?? "", "model", "avatar", "模型", "素體"],
+    leavesAsset: true,
     onSelect: () => {
       showAssets();
       setFilters({ ...emptyFilters, modelIds: [model.id] });
@@ -290,6 +292,7 @@ function createTagItem({
     badge: String(assetCount),
     accentColor: tag.color,
     keywords: [tag.name, "tag", "label", "標籤"],
+    leavesAsset: true,
     onSelect: () => {
       showAssets();
       setFilters({ ...emptyFilters, tagIds: [tag.id] });
@@ -403,6 +406,7 @@ function createClearFiltersActionItem({
     group: "操作",
     title: "清除篩選",
     keywords: ["clear", "reset", "filter", "清除", "篩選"],
+    leavesAsset: true,
     onSelect: () => {
       showAssets();
       setFilters(emptyFilters);
@@ -611,7 +615,13 @@ function useCommandPaletteItemSets({
   showVcc,
 }: CommandPaletteItemSetsOptions): CommandPaletteItemSets {
   const { modelAssetCounts, tagAssetCounts } = useCommandPaletteAssetCounts(allAssets);
-  const { selectAsset, setFilters } = store;
+  const { selectAsset, setFilters: replaceFilters } = store;
+  // The order of the library is no filter; what is opened from here leaves it alone.
+  const setFilters = useCallback(
+    (filters: AssetFilters) =>
+      replaceFilters({ ...filters, sortOrder: useAssetStore.getState().filters.sortOrder }),
+    [replaceFilters],
+  );
   const showResults = useCallback(
     (filters: AssetFilters) => {
       selectAsset(null);
@@ -671,6 +681,7 @@ function createSearchActionItem(
     group: "搜尋",
     title: `搜尋「${cleanedQuery}」`,
     keywords: [cleanedQuery, "search", "find", "搜尋"],
+    leavesAsset: true,
     onSelect: () => {
       showAssets();
       setFilters({ ...emptyFilters, search: cleanedQuery });
@@ -901,6 +912,7 @@ function CommandPaletteRow({
     <button
       type="button"
       role="option"
+      tabIndex={-1}
       aria-selected={active}
       data-command-palette-item=""
       data-active={active ? "true" : undefined}
@@ -1041,7 +1053,9 @@ function useCommandPaletteController({
 
   const runItem = (item: CommandPaletteItem) => {
     closePalette();
-    void Promise.resolve(item.onSelect()).catch(console.warn);
+    const run = () => void Promise.resolve(item.onSelect()).catch(console.warn);
+    if (item.leavesAsset && item.id !== `asset-${store.selectedAssetId}`) store.leaveEdit(run);
+    else run();
   };
   const handleKeyDown = createCommandPaletteKeyDownHandler({
     visibleItems,

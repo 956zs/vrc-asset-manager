@@ -81,21 +81,24 @@ function useContextMenuWindowEvents(
     const handlePointerDown = (event: PointerEvent) => {
       if (!menuRef.current?.contains(event.target as Node)) setMenu(null);
     };
+    // First in line, and marked as used: what lies under the menu has its own use for Escape.
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setMenu(null);
+      if (event.key !== "Escape" || !menuRef.current) return;
+      event.preventDefault();
+      setMenu(null);
     };
     const closeMenu = () => setMenu(null);
 
     window.addEventListener("contextmenu", handleContextMenu);
     window.addEventListener("pointerdown", handlePointerDown, true);
-    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keydown", handleKeyDown, true);
     window.addEventListener("blur", closeMenu);
     window.addEventListener("scroll", closeMenu, true);
 
     return () => {
       window.removeEventListener("contextmenu", handleContextMenu);
       window.removeEventListener("pointerdown", handlePointerDown, true);
-      window.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("keydown", handleKeyDown, true);
       window.removeEventListener("blur", closeMenu);
       window.removeEventListener("scroll", closeMenu, true);
     };

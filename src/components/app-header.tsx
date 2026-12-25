@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -30,10 +30,22 @@ function LibraryTools({ onOpenFilters }: Pick<AppHeaderProps, "onOpenFilters">) 
   const setSearch = useAssetStore((state) => state.setSearchFilter);
   const selectAsset = useAssetStore((state) => state.selectAsset);
   const setAdding = useAssetStore((state) => state.setAddAssetDialogOpen);
+  const loading = useAssetStore((state) => state.loading);
+  const searchRef = useRef<HTMLInputElement>(null);
+  /** Enter was pressed; the first result opens as soon as the list is there. */
+  const [opening, setOpening] = useState(false);
   const filterCount = useMemo(
     () => activeFilters({ ...filters, search: "" }, { models, tags }).length,
     [filters, models, tags],
   );
+
+  useEffect(() => {
+    if (!opening || loading) return;
+    setOpening(false);
+    if (!assets[0]) return;
+    searchRef.current?.blur();
+    selectAsset(assets[0].id);
+  }, [assets, loading, opening, selectAsset]);
 
   return (
     <>
@@ -45,6 +57,7 @@ function LibraryTools({ onOpenFilters }: Pick<AppHeaderProps, "onOpenFilters">) 
             className="pointer-events-none absolute top-1/2 left-5 size-5 -translate-y-1/2 text-white/80"
           />
           <input
+            ref={searchRef}
             type="search"
             data-shortcut="asset-search"
             aria-label="找素材"
@@ -57,17 +70,18 @@ function LibraryTools({ onOpenFilters }: Pick<AppHeaderProps, "onOpenFilters">) 
               "h-11 rounded-full bg-glass pl-13 ring-1 ring-line ring-inset placeholder:text-white/70 hover:bg-[#1c1c1e] focus:bg-[#1c1c1e]",
             )}
             onChange={(event) => {
+              setOpening(false);
               setSearch(event.target.value);
               selectAsset(null);
             }}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing) return;
-              if (event.key === "Enter" && filters.search.trim() && assets[0]) {
+              if (event.key === "Enter" && filters.search.trim()) {
                 event.preventDefault();
-                event.currentTarget.blur();
-                selectAsset(assets[0].id);
+                setOpening(true);
               } else if (event.key === "Escape") {
                 event.preventDefault();
+                setOpening(false);
                 if (filters.search) setSearch("");
                 else event.currentTarget.blur();
               }

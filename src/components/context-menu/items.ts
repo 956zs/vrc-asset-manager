@@ -104,7 +104,11 @@ function createAssetItems(menu: MenuState): ContextMenuItem[] {
             type: "item" as const,
             id: "view-asset",
             label: "看這個素材",
-            onSelect: () => useAssetStore.getState().selectAsset(menu.asset?.id ?? null),
+            onSelect: () => {
+              const { closeRelatedAssetSearch, leaveEdit, selectAsset } = useAssetStore.getState();
+              closeRelatedAssetSearch();
+              leaveEdit(() => selectAsset(menu.asset?.id ?? null));
+            },
           },
         ]),
     {

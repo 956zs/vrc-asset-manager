@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { AssetTile, assetContextData, assetName } from "@/components/library/asset-tile";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { Notice } from "@/components/ui/notice";
 import { useAssetStore } from "@/stores/asset-store";
 import type { Asset } from "@/types";
 
@@ -97,19 +98,20 @@ const buildRelatedAssets = (source: Asset, assets: Asset[]): RelatedAsset[] => {
 function useRelatedAssets(sourceId: number | null) {
   const getAllAssets = useAssetStore((state) => state.getAllAssets);
   const [assets, setAssets] = useState<Asset[] | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
 
   useEffect(() => {
     if (sourceId === null) return;
 
     let current = true;
     setAssets(null);
+    setFailure(null);
     getAllAssets()
       .then((loaded) => {
         if (current) setAssets(loaded);
       })
       .catch((error) => {
-        console.warn(error);
-        if (current) setAssets([]);
+        if (current) setFailure(error instanceof Error ? error.message : String(error));
       });
     return () => {
       current = false;
@@ -119,11 +121,12 @@ function useRelatedAssets(sourceId: number | null) {
   return useMemo(() => {
     const source = assets?.find((asset) => asset.id === sourceId) ?? null;
     return {
-      loading: assets === null,
+      failure,
+      loading: assets === null && failure === null,
       source,
       related: source && assets ? buildRelatedAssets(source, assets) : [],
     };
-  }, [assets, sourceId]);
+  }, [assets, failure, sourceId]);
 }
 
 /** Assets that share a model, a tag or a word of the name, closest first. */
@@ -131,8 +134,9 @@ export function AssetRelatedDialog() {
   const sourceId = useAssetStore((state) => state.relatedAssetSearchId);
   const close = useAssetStore((state) => state.closeRelatedAssetSearch);
   const selectAsset = useAssetStore((state) => state.selectAsset);
-  const { loading, source, related } = useRelatedAssets(sourceId);
-  const title = loading
+  const leaveEdit = useAssetStore((state) => state.leaveEdit);
+  const { failure, loading, source, related } = useRelatedAssets(sourceId);
+  const title = loading || failure !== null
     ? "找相關素材"
     : related.length > 0 && source
       ? `和「${assetName(source)}」有關`
@@ -150,6 +154,11 @@ export function AssetRelatedDialog() {
               讀取中
             </p>
           )}
+          {failure !== null && (
+            <Notice tone="danger" className="px-(--edge)">
+              素材庫讀不出來：{failure}
+            </Notice>
+          )}
           <ul className="grid grid-cols-[repeat(auto-fill,minmax(clamp(208px,19vw,340px),1fr))] gap-y-10">
             {related.map(({ asset, reasons }) => (
               <li key={asset.id} className="min-w-0">
@@ -158,8 +167,8 @@ export function AssetRelatedDialog() {
                   {...assetContextData(asset)}
                   className="group block w-full text-left focus-visible:-outline-offset-4"
                   onClick={() => {
-                    selectAsset(asset.id);
                     close();
+                    leaveEdit(() => selectAsset(asset.id));
                   }}
                 >
                   <AssetTile
