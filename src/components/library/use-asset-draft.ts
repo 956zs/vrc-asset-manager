@@ -7,6 +7,7 @@ import {
   type Dispatch,
   type SetStateAction,
 } from "react";
+import { handleDraftKey } from "@/components/library/draft-keys";
 import {
   emptyAssetDraftValues,
   followAsset,
@@ -45,6 +46,7 @@ type UseAssetDetailDraftInput = {
   editingAssetRequestId: number | null;
   updateAsset: (id: number, updates: UpdateAssetInput) => Promise<void>;
   clearAssetEditRequest: () => void;
+  leaveEdit: (leave: () => void) => void;
 };
 
 type AssetDetailDraftSetters = {
@@ -76,18 +78,18 @@ type DraftResetEffectsOptions = {
 
 type DraftShortcutOptions = {
   asset: Asset | null;
+  cancelEditing: () => void;
   hasChanges: boolean;
   isEditingAsset: boolean;
-  resetDraft: (asset?: Asset | null) => void;
   saveDraft: () => Promise<void>;
   saving: boolean;
-  setIsEditingAsset: (editing: boolean) => void;
 };
 
 type DraftEditingActionOptions = Pick<
   AssetDetailDraftSetters,
   "setEditedModelIds" | "setEditedTagIds" | "setEditedFilePath"
 > & {
+  cancelEditing: () => void;
   resetDraft: (asset?: Asset | null) => void;
   setIsEditingAsset: (editing: boolean) => void;
 };
@@ -108,7 +110,12 @@ type AssetDraftDerivedState = {
 
 type AssetDraftLifecycleOptions = Pick<
   UseAssetDetailDraftInput,
-  "asset" | "saving" | "editingAssetRequestId" | "updateAsset" | "clearAssetEditRequest"
+  | "asset"
+  | "saving"
+  | "editingAssetRequestId"
+  | "updateAsset"
+  | "clearAssetEditRequest"
+  | "leaveEdit"
 > & {
   draft: AssetDetailDraftState;
   draftValues: AssetDraftValues;
@@ -245,41 +252,13 @@ function useDraftResetEffects({
   }, [asset, editingAssetRequestId, clearAssetEditRequest, resetDraft, setIsEditingAsset]);
 }
 
-function handleAssetDraftShortcut(
-  event: KeyboardEvent,
-  options: Omit<DraftShortcutOptions, "isEditingAsset">,
-) {
-  // A menu or a question that Escape has just closed is gone by now.
-  if (event.defaultPrevented || event.repeat || dialogBlocksAssetDetailShortcut()) {
-    return;
-  }
-
-  const key = event.key.toLowerCase();
-  const modifier = event.ctrlKey || event.metaKey;
-
-  if (modifier && key === "s") {
-    event.preventDefault();
-    if (options.hasChanges && !options.saving) {
-      void options.saveDraft().catch(console.warn);
-    }
-    return;
-  }
-
-  if (event.key === "Escape") {
-    event.preventDefault();
-    options.resetDraft(options.asset);
-    options.setIsEditingAsset(false);
-  }
-}
-
 function useAssetDetailDraftShortcuts({
   asset,
+  cancelEditing,
   hasChanges,
   isEditingAsset,
-  resetDraft,
   saveDraft,
   saving,
-  setIsEditingAsset,
 }: DraftShortcutOptions) {
   useEffect(() => {
     if (!asset || !isEditingAsset) {
@@ -287,19 +266,18 @@ function useAssetDetailDraftShortcuts({
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      handleAssetDraftShortcut(event, {
-        asset,
+      if (dialogBlocksAssetDetailShortcut()) return;
+      handleDraftKey(event, {
         hasChanges,
-        resetDraft,
-        saveDraft,
         saving,
-        setIsEditingAsset,
+        save: () => void saveDraft().catch(console.warn),
+        cancel: cancelEditing,
       });
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [asset, hasChanges, isEditingAsset, resetDraft, saveDraft, saving, setIsEditingAsset]);
+  }, [asset, cancelEditing, hasChanges, isEditingAsset, saveDraft, saving]);
 }
 
 function useAssetDraftReset(
@@ -333,6 +311,7 @@ function useSaveAssetDraft({
 }
 
 function createDraftEditingActions({
+  cancelEditing,
   resetDraft,
   setIsEditingAsset,
   setEditedModelIds,
@@ -344,10 +323,7 @@ function createDraftEditingActions({
       resetDraft();
       setIsEditingAsset(true);
     },
-    cancelEditing: () => {
-      resetDraft();
-      setIsEditingAsset(false);
-    },
+    cancelEditing,
     toggleModel: (modelId: number) =>
       setEditedModelIds((current) => toggleId(current, modelId)),
     toggleTag: (tagId: number) =>
@@ -443,6 +419,7 @@ function useAssetDraftLifecycle({
   editingAssetRequestId,
   updateAsset,
   clearAssetEditRequest,
+  leaveEdit,
   draft,
   draftValues,
   hasChanges,
@@ -456,6 +433,14 @@ function useAssetDraftLifecycle({
     updateAsset,
     setIsEditingAsset,
   });
+  const cancelEditing = useCallback(
+    () =>
+      leaveEdit(() => {
+        resetDraft();
+        setIsEditingAsset(false);
+      }),
+    [leaveEdit, resetDraft, setIsEditingAsset],
+  );
 
   useDraftResetEffects({
     asset,
@@ -467,15 +452,14 @@ function useAssetDraftLifecycle({
   });
   useAssetDetailDraftShortcuts({
     asset,
+    cancelEditing,
     hasChanges,
     isEditingAsset,
-    resetDraft,
     saveDraft,
     saving,
-    setIsEditingAsset,
   });
 
-  return { resetDraft, saveDraft };
+  return { cancelEditing, resetDraft, saveDraft };
 }
 
 function createAssetDetailDraftResult({
@@ -543,6 +527,7 @@ export function useAssetDraft({
   editingAssetRequestId,
   updateAsset,
   clearAssetEditRequest,
+  leaveEdit,
 }: UseAssetDetailDraftInput) {
   const [isEditingAsset, setIsEditingAsset] = useState(false);
   const product = useProductFetch();
@@ -565,12 +550,13 @@ export function useAssetDraft({
   }, [asset?.id]);
   useEffect(() => forgetProduct, [asset?.id, forgetProduct, isEditingAsset]);
 
-  const { resetDraft, saveDraft } = useAssetDraftLifecycle({
+  const { cancelEditing, resetDraft, saveDraft } = useAssetDraftLifecycle({
     asset,
     saving,
     editingAssetRequestId,
     updateAsset,
     clearAssetEditRequest,
+    leaveEdit,
     draft,
     draftValues: derived.draftValues,
     hasChanges,
@@ -578,6 +564,7 @@ export function useAssetDraft({
     setIsEditingAsset,
   });
   const editingActions = createDraftEditingActions({
+    cancelEditing,
     resetDraft,
     setIsEditingAsset,
     setEditedModelIds: draft.setEditedModelIds,

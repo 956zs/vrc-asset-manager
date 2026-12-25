@@ -97,6 +97,7 @@ export function LibraryView({ onEditingChange }: { onEditingChange: (editing: bo
     editingAssetRequestId: store.editingAssetRequestId,
     updateAsset: store.updateAsset,
     clearAssetEditRequest: store.clearAssetEditRequest,
+    leaveEdit: store.leaveEdit,
   });
   const { hasChanges, isEditingAsset } = draft;
   const { setUnsavedEdit } = store;
