@@ -5,26 +5,35 @@ use crate::{
         AssetStatusFilter, BoothShopFilter, CreateAssetInput, Model, Tag, UpdateAssetInput,
     },
 };
-use rusqlite::{params, params_from_iter, types::Value, Connection, Row, Transaction};
+use rusqlite::{
+    params, params_from_iter, types::Value, Connection, OptionalExtension, Row, Transaction,
+};
 use serde::{Deserialize, Serialize};
 #[cfg(any(target_os = "windows", unix))]
 use std::process::Command;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs, io,
     path::{Component, Path, PathBuf},
 };
 use tauri::{Emitter, State};
 
 use super::{
-    booth, connection, db_error, ensure_affected, models::list_models_for_asset,
-    normalize_optional, require_trimmed, tags::list_tags_for_asset, CommandResult,
+    booth, connection, db_error, ensure_affected,
+    import_files::{
+        is_visible_name, overlap, path_key, place, zip_entry_name, Overlap, PlacedFile,
+    },
+    models::list_models_for_asset,
+    normalize_optional, require_trimmed,
+    tags::list_tags_for_asset,
+    CommandResult,
 };
 
 const SQL_PARAM_BATCH_SIZE: usize = 900;
 const ASSET_SEARCH_PARAM_COUNT: usize = 7;
-const LIBRARY_SETTINGS_ID: i64 = 1;
+pub(crate) const LIBRARY_SETTINGS_ID: i64 = 1;
 const SOURCE_CONTENT_PREVIEW_LIMIT: usize = 200;
+const LIBRARY_IN_SOURCE: &str = "素材庫就在這個資料夾裡面，不能整個加入";
 const BOOTH_SHOP_BACKFILL_PROGRESS_EVENT: &str = "booth-shop-backfill-progress";
 type AssetGroups<T> = BTreeMap<i64, Vec<T>>;
 
@@ -445,6 +454,8 @@ pub struct ManagedImportItemResult {
     pub success: bool,
     pub asset: Option<Asset>,
     pub final_path: Option<String>,
+    /// Something the user still has to do although the asset is there.
+    pub warning: Option<String>,
     pub operation: String,
     pub failure_stage: Option<ImportFailureStage>,
     pub message: String,
@@ -930,10 +941,14 @@ fn replace_asset_relations(
     Ok(())
 }
 
+/// May ask the website, so it runs before files are touched and while the database is free.
 fn resolve_thumbnail(booth_url: &Option<String>, thumbnail_url: Option<String>) -> Option<String> {
-    match (thumbnail_url, booth_url) {
+    match (
+        normalize_optional(thumbnail_url),
+        normalize_optional(booth_url.clone()),
+    ) {
         (Some(thumbnail), _) => Some(thumbnail),
-        (None, Some(url)) => booth::fetch_thumbnail_url(url).ok().flatten(),
+        (None, Some(url)) => booth::fetch_thumbnail_url(&url).ok().flatten(),
         (None, None) => None,
     }
 }
@@ -1014,7 +1029,7 @@ fn normalize_folder_name(value: &str, fallback: &str) -> String {
 }
 
 /// The folder of a kind lies inside the library, whatever its name looks like.
-fn require_folder_name(value: &str) -> CommandResult<&str> {
+pub(crate) fn require_folder_name(value: &str) -> CommandResult<&str> {
     let inside = Path::new(value)
         .components()
         .all(|component| matches!(component, Component::Normal(_)));
@@ -1165,11 +1180,7 @@ fn base_target_path(
         .join(target_name_for(source, &kind, strategy)))
 }
 
-fn unique_target_path(path: &Path) -> PathBuf {
-    if !path.exists() {
-        return path.to_path_buf();
-    }
-
+fn unique_target_path(path: &Path) -> CommandResult<PathBuf> {
     let parent = path.parent().unwrap_or_else(|| Path::new(""));
     let stem = path
         .file_stem()
@@ -1184,192 +1195,34 @@ fn unique_target_path(path: &Path) -> PathBuf {
         };
         let candidate = parent.join(file_name);
         if !candidate.exists() {
-            return candidate;
+            return Ok(candidate);
         }
     }
 
-    path.to_path_buf()
+    Err("同名的檔案太多了，請先改檔名".to_string())
 }
 
-fn prepare_target_path(path: &Path, strategy: ConflictStrategy) -> CommandResult<PathBuf> {
-    if !path.exists() {
-        return Ok(path.to_path_buf());
+fn target_for_conflict(
+    path: PathBuf,
+    strategy: ConflictStrategy,
+    overlap: Overlap,
+    written: &HashSet<PathBuf>,
+) -> CommandResult<PathBuf> {
+    if overlap == Overlap::SamePlace || !path.exists() {
+        return Ok(path);
     }
 
     match strategy {
         ConflictStrategy::Cancel => Err("目標路徑已存在，請選擇覆蓋、改名或取消".to_string()),
-        ConflictStrategy::Rename => Ok(unique_target_path(path)),
-        ConflictStrategy::Overwrite => {
-            if path.is_dir() {
-                fs::remove_dir_all(path).map_err(db_error)?;
-            } else {
-                fs::remove_file(path).map_err(db_error)?;
-            }
-            Ok(path.to_path_buf())
+        ConflictStrategy::Rename => unique_target_path(&path),
+        ConflictStrategy::Overwrite if overlap == Overlap::SourceInTarget => {
+            Err("這個檔案就在要蓋掉的資料夾裡面，請換個名字加入".to_string())
         }
-    }
-}
-
-fn copy_dir_recursive(source: &Path, destination: &Path) -> io::Result<()> {
-    fs::create_dir_all(destination)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let source_path = entry.path();
-        let destination_path = destination.join(entry.file_name());
-        let metadata = entry.metadata()?;
-        if metadata.is_dir() {
-            copy_dir_recursive(&source_path, &destination_path)?;
-        } else if metadata.is_file() {
-            if let Some(parent) = destination_path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::copy(&source_path, &destination_path)?;
+        ConflictStrategy::Overwrite if written.contains(&path_key(&path)) => {
+            Err("這次加入的另一個檔案也叫這個名字，請換個名字加入".to_string())
         }
+        ConflictStrategy::Overwrite => Ok(path),
     }
-    Ok(())
-}
-
-fn remove_source_path(path: &Path) -> CommandResult<()> {
-    if path.is_dir() {
-        fs::remove_dir_all(path).map_err(db_error)
-    } else {
-        fs::remove_file(path).map_err(db_error)
-    }
-}
-
-fn move_or_copy_path(
-    source: &Path,
-    destination: &Path,
-    operation: ImportOperation,
-) -> CommandResult<()> {
-    if let Some(parent) = destination.parent() {
-        fs::create_dir_all(parent).map_err(db_error)?;
-    }
-
-    match operation {
-        ImportOperation::Copy => {
-            if source.is_dir() {
-                copy_dir_recursive(source, destination).map_err(db_error)?;
-            } else {
-                fs::copy(source, destination).map_err(db_error)?;
-            }
-        }
-        ImportOperation::Move => {
-            if fs::rename(source, destination).is_err() {
-                if source.is_dir() {
-                    copy_dir_recursive(source, destination).map_err(db_error)?;
-                } else {
-                    fs::copy(source, destination).map_err(db_error)?;
-                }
-                remove_source_path(source)?;
-            }
-        }
-    }
-
-    Ok(())
-}
-
-fn is_ignored_zip_entry(path: &str) -> bool {
-    let trimmed = path.trim_end_matches('/');
-    trimmed.ends_with(".DS_Store")
-        || trimmed.ends_with("Thumbs.db")
-        || trimmed.ends_with("__MACOSX")
-}
-
-fn safe_zip_entry_path(enclosed_name: &Path) -> bool {
-    !enclosed_name.components().any(|component| {
-        matches!(
-            component,
-            std::path::Component::ParentDir
-                | std::path::Component::RootDir
-                | std::path::Component::Prefix(_)
-        )
-    })
-}
-
-fn extract_zip(source: &Path, destination: &Path) -> CommandResult<()> {
-    fs::create_dir_all(destination).map_err(db_error)?;
-    let file = fs::File::open(source).map_err(db_error)?;
-    let mut archive = zip::ZipArchive::new(file).map_err(db_error)?;
-
-    for index in 0..archive.len() {
-        let mut file = archive.by_index(index).map_err(db_error)?;
-        let Some(enclosed_name) = file.enclosed_name() else {
-            continue;
-        };
-        if !safe_zip_entry_path(&enclosed_name) {
-            continue;
-        }
-        let output_path = destination.join(enclosed_name);
-        if file.is_dir() {
-            fs::create_dir_all(&output_path).map_err(db_error)?;
-        } else {
-            if let Some(parent) = output_path.parent() {
-                fs::create_dir_all(parent).map_err(db_error)?;
-            }
-            let mut output = fs::File::create(&output_path).map_err(db_error)?;
-            io::copy(&mut file, &mut output).map_err(db_error)?;
-        }
-    }
-
-    Ok(())
-}
-
-fn is_visible_child(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-
-    !matches!(name, ".DS_Store" | "Thumbs.db" | "__MACOSX")
-}
-
-fn flatten_single_outer_folder(destination: &Path) -> CommandResult<()> {
-    let entries = fs::read_dir(destination)
-        .map_err(db_error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(db_error)?;
-    let visible = entries
-        .iter()
-        .filter(|entry| is_visible_child(&entry.path()))
-        .collect::<Vec<_>>();
-
-    if visible.len() != 1 || !visible[0].path().is_dir() {
-        return Ok(());
-    }
-
-    let child_dir = visible[0].path();
-    let child_entries = fs::read_dir(&child_dir)
-        .map_err(db_error)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(db_error)?;
-
-    for entry in child_entries {
-        let target = destination.join(entry.file_name());
-        if target.exists() {
-            return Ok(());
-        }
-    }
-
-    for entry in fs::read_dir(&child_dir).map_err(db_error)? {
-        let entry = entry.map_err(db_error)?;
-        fs::rename(entry.path(), destination.join(entry.file_name())).map_err(db_error)?;
-    }
-    let _ = fs::remove_dir(&child_dir);
-
-    Ok(())
-}
-
-fn import_zip_extract(
-    source: &Path,
-    destination: &Path,
-    operation: ImportOperation,
-) -> CommandResult<()> {
-    extract_zip(source, destination)?;
-    let _ = flatten_single_outer_folder(destination);
-    if operation == ImportOperation::Move {
-        fs::remove_file(source).map_err(db_error)?;
-    }
-    Ok(())
 }
 
 fn managed_import_operation_label(
@@ -1388,6 +1241,115 @@ fn managed_import_operation_label(
     .to_string()
 }
 
+struct KnownAsset {
+    id: i64,
+    name: String,
+    file_path: PathBuf,
+}
+
+fn list_known_assets(conn: &Connection) -> CommandResult<Vec<KnownAsset>> {
+    let mut stmt = conn
+        .prepare("SELECT id, COALESCE(NULLIF(TRIM(display_name), ''), name), file_path FROM assets ORDER BY id")
+        .map_err(db_error)?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(KnownAsset {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                file_path: path_key(Path::new(&row.get::<_, String>(2)?)),
+            })
+        })
+        .map_err(db_error)?;
+
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(db_error)
+}
+
+/// The asset that would lose its file if this path went away.
+fn asset_below(conn: &Connection, path: &Path) -> CommandResult<Option<KnownAsset>> {
+    let path = path_key(path);
+    Ok(list_known_assets(conn)?
+        .into_iter()
+        .find(|asset| asset.file_path.starts_with(&path)))
+}
+
+fn already_known_message(asset: &KnownAsset) -> String {
+    format!("這個檔案已經是素材「{}」", asset.name)
+}
+
+/// A file that takes the place of an older one belongs to the asset that is already there.
+fn record_import(conn: &mut Connection, input: CreateAssetInput) -> CommandResult<Asset> {
+    let path = path_key(Path::new(&input.file_path));
+    let known = list_known_assets(conn)?
+        .into_iter()
+        .find(|asset| asset.file_path == path);
+    match known {
+        Some(asset) => complete_asset_record(conn, asset.id, input),
+        None => insert_asset_record(conn, input),
+    }
+}
+
+/// Fills in what is new and keeps everything the asset had.
+fn complete_asset_record(
+    conn: &mut Connection,
+    id: i64,
+    input: CreateAssetInput,
+) -> CommandResult<Asset> {
+    let known = get_asset_by_id(conn, id).map_err(db_error)?;
+    let note = match (
+        normalize_optional(known.note),
+        normalize_optional(input.note),
+    ) {
+        (Some(old), Some(new)) if !old.contains(&new) => Some(format!("{old}\n\n{new}")),
+        (Some(old), _) => Some(old),
+        (None, new) => new,
+    };
+    let related_links = known
+        .related_links
+        .iter()
+        .map(|link| AssetLinkInput {
+            label: link.label.clone(),
+            url: link.url.clone(),
+        })
+        .chain(input.related_links.into_iter().filter(|link| {
+            known
+                .related_links
+                .iter()
+                .all(|known| known.url != link.url.trim())
+        }))
+        .collect::<Vec<_>>();
+    let model_ids = known.models.iter().map(|model| model.id);
+    let tag_ids = known.tags.iter().map(|tag| tag.id);
+
+    let tx = conn.transaction().map_err(db_error)?;
+    tx.execute(
+        "UPDATE assets
+         SET category = ?, display_name = ?, booth_url = ?, booth_shop_name = ?, booth_shop_url = ?, thumbnail_url = ?, note = ?, updated_at = datetime('now')
+         WHERE id = ?",
+        params![
+            input.category.as_str(),
+            normalize_optional(input.display_name).or(known.display_name),
+            normalize_optional(input.booth_url).or(known.booth_url),
+            normalize_optional(input.booth_shop_name).or(known.booth_shop_name),
+            normalize_optional(input.booth_shop_url).or(known.booth_shop_url),
+            normalize_optional(input.thumbnail_url).or(known.thumbnail_url),
+            note,
+            id
+        ],
+    )
+    .map_err(db_error)?;
+    replace_asset_relations(
+        &tx,
+        id,
+        &model_ids.chain(input.model_ids).collect::<Vec<_>>(),
+        &tag_ids.chain(input.tag_ids).collect::<Vec<_>>(),
+        &related_links,
+    )
+    .map_err(db_error)?;
+    tx.commit().map_err(db_error)?;
+
+    get_asset_by_id(conn, id).map_err(db_error)
+}
+
 fn insert_asset_record(conn: &mut Connection, input: CreateAssetInput) -> CommandResult<Asset> {
     let file_path = require_trimmed(&input.file_path, "File path is required")?;
     let name = asset_name_from_path(&file_path);
@@ -1395,7 +1357,7 @@ fn insert_asset_record(conn: &mut Connection, input: CreateAssetInput) -> Comman
     let booth_url = normalize_optional(input.booth_url);
     let booth_shop_name = normalize_optional(input.booth_shop_name);
     let booth_shop_url = normalize_optional(input.booth_shop_url);
-    let thumbnail_url = resolve_thumbnail(&booth_url, normalize_optional(input.thumbnail_url));
+    let thumbnail_url = normalize_optional(input.thumbnail_url);
     let note = normalize_optional(input.note);
 
     let tx = conn.transaction().map_err(db_error)?;
@@ -1491,12 +1453,23 @@ fn update_booth_shop_metadata(
     shop_name: Option<String>,
     shop_url: Option<String>,
 ) -> CommandResult<bool> {
-    let next_shop_name = merge_booth_shop_field(candidate.booth_shop_name.clone(), shop_name);
-    let next_shop_url = merge_booth_shop_field(candidate.booth_shop_url.clone(), shop_url);
-    let changed =
-        next_shop_name != candidate.booth_shop_name || next_shop_url != candidate.booth_shop_url;
+    // The page took a while: the asset may have been edited, given another product or deleted.
+    let Some(current) = conn
+        .query_row(
+            "SELECT id, booth_url, booth_shop_name, booth_shop_url
+             FROM assets WHERE id = ? AND booth_url = ?",
+            params![candidate.id, candidate.booth_url],
+            booth_shop_backfill_candidate_from_row,
+        )
+        .optional()
+        .map_err(db_error)?
+    else {
+        return Ok(false);
+    };
+    let next_shop_name = merge_booth_shop_field(current.booth_shop_name.clone(), shop_name);
+    let next_shop_url = merge_booth_shop_field(current.booth_shop_url.clone(), shop_url);
 
-    if !changed {
+    if next_shop_name == current.booth_shop_name && next_shop_url == current.booth_shop_url {
         return Ok(false);
     }
 
@@ -1515,8 +1488,8 @@ fn merge_booth_shop_field(existing: Option<String>, fetched: Option<String>) -> 
     normalize_optional(existing).or_else(|| normalize_optional(fetched))
 }
 
-#[tauri::command]
-pub async fn backfill_booth_shop_metadata(
+#[tauri::command(async)]
+pub fn backfill_booth_shop_metadata(
     app: tauri::AppHandle,
     db: State<'_, DbState>,
 ) -> CommandResult<BoothShopBackfillReport> {
@@ -1649,11 +1622,25 @@ pub fn preview_managed_import_target(
 
     let strategy = archive_strategy_for(&info.kind, archive_strategy);
     let target = base_target_path(&settings, &source, category, strategy)?;
+    let overlap = overlap(&source, &target);
+    if overlap == Overlap::TargetInSource {
+        return Ok(ImportTargetPreview {
+            source_path,
+            target_path: None,
+            conflict: false,
+            message: Some(LIBRARY_IN_SOURCE.to_string()),
+        });
+    }
+
+    let in_place = overlap == Overlap::SamePlace;
+    let message = asset_below(&conn, &source)?
+        .map(|asset| already_known_message(&asset))
+        .or_else(|| in_place.then(|| "檔案已經在素材庫的資料夾裡，會留在原位".to_string()));
     Ok(ImportTargetPreview {
         source_path,
-        conflict: target.exists(),
+        conflict: !in_place && target.exists(),
         target_path: Some(target.to_string_lossy().to_string()),
-        message: None,
+        message,
     })
 }
 
@@ -1668,12 +1655,10 @@ pub fn list_zip_contents(source_path: String) -> CommandResult<ZipContentList> {
     let mut archive = zip::ZipArchive::new(file).map_err(db_error)?;
     let mut entries = Vec::new();
     for index in 0..archive.len() {
-        let file = archive.by_index(index).map_err(db_error)?;
-        if file.is_dir() {
-            continue;
-        }
-        let name = file.name().replace('\\', "/");
-        if is_ignored_zip_entry(&name) {
+        // The list needs no content, so it also works for a ZIP with a password.
+        let file = archive.by_index_raw(index).map_err(db_error)?;
+        let name = zip_entry_name(file.name_raw()).replace('\\', "/");
+        if name.ends_with('/') || !name.split('/').all(is_visible_name) {
             continue;
         }
         entries.push(SourceContentEntry {
@@ -1781,10 +1766,17 @@ pub fn list_import_source_contents(source_path: String) -> CommandResult<SourceC
     }
 }
 
+struct ImportedAsset {
+    asset: Asset,
+    final_path: String,
+    warning: Option<String>,
+}
+
 fn managed_import_item(
-    conn: &mut Connection,
+    db: &State<'_, DbState>,
     settings: &LibrarySettings,
     item: ManagedImportItemInput,
+    written: &mut HashSet<PathBuf>,
 ) -> ManagedImportItemResult {
     let source = PathBuf::from(item.source_path.trim());
     let source_path = source.to_string_lossy().to_string();
@@ -1794,7 +1786,8 @@ fn managed_import_item(
     }
     .to_string();
 
-    let run = || -> Result<(Asset, String), (String, Option<String>, ImportFailureStage)> {
+    let run = || -> Result<ImportedAsset, (String, Option<String>, ImportFailureStage)> {
+        let preflight = |message| (message, None, ImportFailureStage::Preflight);
         let info = import_source_info_for(&source);
         if !info.supported {
             return Err((
@@ -1805,59 +1798,89 @@ fn managed_import_item(
             ));
         }
 
-        let root = require_library_root(settings)
-            .map_err(|message| (message, None, ImportFailureStage::Preflight))?;
-        ensure_category_folders(&root, settings)
-            .map_err(|message| (message, None, ImportFailureStage::Preflight))?;
+        let root = require_library_root(settings).map_err(preflight)?;
+        ensure_category_folders(&root, settings).map_err(preflight)?;
         let strategy = archive_strategy_for(&info.kind, item.archive_strategy);
         operation_label = managed_import_operation_label(&info.kind, strategy, item.operation);
-        let base_target = base_target_path(settings, &source, item.category, strategy)
-            .map_err(|message| (message, None, ImportFailureStage::Preflight))?;
-        let conflict_strategy = item.conflict_strategy.unwrap_or(ConflictStrategy::Cancel);
-        let final_target = prepare_target_path(&base_target, conflict_strategy)
-            .map_err(|message| (message, None, ImportFailureStage::Preflight))?;
-
-        if info.kind == ImportSourceKind::Zip && strategy == ArchiveStrategy::Extract {
-            import_zip_extract(&source, &final_target, item.operation)
-                .map_err(|message| (message, None, ImportFailureStage::FileOperation))?;
-        } else {
-            move_or_copy_path(&source, &final_target, item.operation)
-                .map_err(|message| (message, None, ImportFailureStage::FileOperation))?;
+        let base_target =
+            base_target_path(settings, &source, item.category, strategy).map_err(preflight)?;
+        let overlap = overlap(&source, &base_target);
+        if overlap == Overlap::TargetInSource {
+            return Err(preflight(LIBRARY_IN_SOURCE.to_string()));
         }
+        if overlap == Overlap::SamePlace || item.operation == ImportOperation::Move {
+            let known = connection(db)
+                .and_then(|conn| asset_below(&conn, &source))
+                .map_err(preflight)?;
+            if let Some(asset) = known {
+                return Err(preflight(already_known_message(&asset)));
+            }
+        }
+        let conflict_strategy = item.conflict_strategy.unwrap_or(ConflictStrategy::Cancel);
+        let final_target = target_for_conflict(base_target, conflict_strategy, overlap, written)
+            .map_err(preflight)?;
+
+        let extract = info.kind == ImportSourceKind::Zip && strategy == ArchiveStrategy::Extract;
+        let thumbnail_url = resolve_thumbnail(&item.booth_url, item.thumbnail_url);
+        let placed = if overlap == Overlap::SamePlace {
+            None
+        } else {
+            let placed = place(&source, &final_target, item.operation, extract)
+                .map_err(|message| (message, None, ImportFailureStage::FileOperation))?;
+            Some(placed)
+        };
 
         let final_path = final_target.to_string_lossy().to_string();
-        let asset = insert_asset_record(
-            conn,
-            CreateAssetInput {
-                display_name: item.display_name,
-                category: item.category,
-                file_path: final_path.clone(),
-                booth_url: item.booth_url,
-                booth_shop_name: item.booth_shop_name,
-                booth_shop_url: item.booth_shop_url,
-                thumbnail_url: item.thumbnail_url,
-                note: item.note,
-                model_ids: item.model_ids,
-                tag_ids: item.tag_ids,
-                related_links: item.related_links,
-            },
-        )
-        .map_err(|message| {
-            (
-                format!("檔案已處理，但資料庫記錄建立失敗：{message}"),
-                Some(final_path.clone()),
-                ImportFailureStage::DbRecord,
+        let recorded = connection(db).and_then(|mut conn| {
+            record_import(
+                &mut conn,
+                CreateAssetInput {
+                    display_name: item.display_name,
+                    category: item.category,
+                    file_path: final_path.clone(),
+                    booth_url: item.booth_url,
+                    booth_shop_name: item.booth_shop_name,
+                    booth_shop_url: item.booth_shop_url,
+                    thumbnail_url,
+                    note: item.note,
+                    model_ids: item.model_ids,
+                    tag_ids: item.tag_ids,
+                    related_links: item.related_links,
+                },
             )
-        })?;
-        Ok((asset, final_path))
+        });
+
+        match recorded {
+            Ok(asset) => {
+                written.insert(path_key(&final_target));
+                Ok(ImportedAsset {
+                    asset,
+                    final_path,
+                    warning: placed.and_then(PlacedFile::finish),
+                })
+            }
+            Err(message) => Err(match placed.map_or(Ok(()), PlacedFile::undo) {
+                Ok(()) => (
+                    format!("素材資料存不進去，檔案已經放回原位：{message}"),
+                    None,
+                    ImportFailureStage::DbRecord,
+                ),
+                Err(_) => (
+                    format!("檔案已處理，但資料庫記錄建立失敗：{message}"),
+                    Some(final_path),
+                    ImportFailureStage::DbRecord,
+                ),
+            }),
+        }
     };
 
     match run() {
-        Ok((asset, final_path)) => ManagedImportItemResult {
+        Ok(imported) => ManagedImportItemResult {
             source_path,
             success: true,
-            asset: Some(asset),
-            final_path: Some(final_path),
+            asset: Some(imported.asset),
+            final_path: Some(imported.final_path),
+            warning: imported.warning,
             operation: operation_label,
             failure_stage: None,
             message: "導入完成".to_string(),
@@ -1867,6 +1890,7 @@ fn managed_import_item(
             success: false,
             asset: None,
             final_path,
+            warning: None,
             operation: operation_label,
             failure_stage: Some(failure_stage),
             message,
@@ -1874,18 +1898,21 @@ fn managed_import_item(
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn managed_import_batch(
     input: ManagedImportBatchInput,
     db: State<'_, DbState>,
 ) -> CommandResult<ManagedImportBatchReport> {
-    let mut conn = connection(&db)?;
-    let settings = get_library_settings_from_conn(&conn).map_err(db_error)?;
+    let settings = {
+        let conn = connection(&db)?;
+        get_library_settings_from_conn(&conn).map_err(db_error)?
+    };
     let total = input.items.len();
+    let mut written = HashSet::new();
     let results = input
         .items
         .into_iter()
-        .map(|item| managed_import_item(&mut conn, &settings, item))
+        .map(|item| managed_import_item(&db, &settings, item, &mut written))
         .collect::<Vec<_>>();
     let succeeded = results.iter().filter(|result| result.success).count();
 
@@ -1897,7 +1924,7 @@ pub fn managed_import_batch(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn scan_asset_health(db: State<'_, DbState>) -> CommandResult<AssetHealthSummary> {
     let conn = connection(&db)?;
     let bases = {
@@ -1931,13 +1958,14 @@ pub fn scan_asset_health(db: State<'_, DbState>) -> CommandResult<AssetHealthSum
     Ok(summary)
 }
 
-#[tauri::command]
-pub fn create_asset(input: CreateAssetInput, db: State<'_, DbState>) -> CommandResult<Asset> {
+#[tauri::command(async)]
+pub fn create_asset(mut input: CreateAssetInput, db: State<'_, DbState>) -> CommandResult<Asset> {
+    input.thumbnail_url = resolve_thumbnail(&input.booth_url, input.thumbnail_url);
     let mut conn = connection(&db)?;
     insert_asset_record(&mut conn, input)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_asset(
     id: i64,
     input: UpdateAssetInput,
@@ -1949,7 +1977,7 @@ pub fn update_asset(
     let booth_url = normalize_optional(input.booth_url);
     let booth_shop_name = normalize_optional(input.booth_shop_name);
     let booth_shop_url = normalize_optional(input.booth_shop_url);
-    let thumbnail_url = resolve_thumbnail(&booth_url, normalize_optional(input.thumbnail_url));
+    let thumbnail_url = resolve_thumbnail(&booth_url, input.thumbnail_url);
     let note = normalize_optional(input.note);
 
     let mut conn = connection(&db)?;

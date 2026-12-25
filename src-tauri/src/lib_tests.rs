@@ -729,7 +729,7 @@ fn managed_import_batch_handles_rename_conflict_and_unsupported_sources() {
 }
 
 #[test]
-fn managed_import_batch_reports_db_failure_after_file_operation() {
+fn managed_import_batch_puts_the_file_back_when_the_record_fails() {
     let _env_guard = lock_test_env();
     let (db, demo_root) = demo_db();
     let library_root = demo_root.join("managed-library");
@@ -738,15 +738,14 @@ fn managed_import_batch_reports_db_failure_after_file_operation() {
     let source_root = demo_root.join("db-failure-source");
     let source = source_root.join("Db_Record_Fails");
     fs::create_dir_all(&source).expect("create source");
-    fs::write(source.join("README.txt"), "file operation should complete")
-        .expect("write source file");
+    fs::write(source.join("README.txt"), "the file should come back").expect("write source file");
 
     let report = commands::assets::managed_import_batch(
         commands::assets::ManagedImportBatchInput {
             items: vec![commands::assets::ManagedImportItemInput {
                 source_path: source.to_string_lossy().to_string(),
                 category: AssetCategory::Accessory,
-                operation: commands::assets::ImportOperation::Copy,
+                operation: commands::assets::ImportOperation::Move,
                 archive_strategy: None,
                 conflict_strategy: Some(commands::assets::ConflictStrategy::Cancel),
                 display_name: Some("DB Failure Asset".to_string()),
@@ -771,7 +770,7 @@ fn managed_import_batch_reports_db_failure_after_file_operation() {
     let result = &report.results[0];
     assert!(!result.success);
     assert!(
-        result.message.contains("檔案已處理，但資料庫記錄建立失敗"),
+        result.message.contains("檔案已經放回原位"),
         "unexpected report message: {}",
         result.message
     );
@@ -780,9 +779,12 @@ fn managed_import_batch_reports_db_failure_after_file_operation() {
         Some(commands::assets::ImportFailureStage::DbRecord)
     );
 
-    let final_path = PathBuf::from(result.final_path.as_deref().expect("final path"));
-    assert!(final_path.exists());
-    assert!(final_path.join("README.txt").exists());
+    assert!(result.final_path.is_none());
+    assert!(source.join("README.txt").exists());
+    let left_in_library = fs::read_dir(library_root.join("Accessories"))
+        .expect("read library folder")
+        .count();
+    assert_eq!(left_in_library, 0);
 
     let imported_assets = commands::assets::get_assets(AssetFilters::default(), command_state(&db))
         .expect("load imported assets");
