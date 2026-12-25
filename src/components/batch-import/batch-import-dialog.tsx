@@ -104,8 +104,11 @@ function DraftActions({
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-3 pt-4 pr-8 pb-12">
       {everythingConfirmed ? (
-        <Button disabled={batch.saving || batch.looking} onClick={onAdd}>
-          {batch.saving ? "加入中" : `加入 ${batch.readyCount} 個素材`}
+        <Button
+          disabled={batch.saving || batch.looking || batch.chosenCount === 0}
+          onClick={onAdd}
+        >
+          {batch.saving ? "加入中" : `加入 ${batch.chosenCount} 個素材`}
         </Button>
       ) : isSupported(draft) && !draft.confirmed ? (
         <Button onClick={batch.confirm}>確認</Button>

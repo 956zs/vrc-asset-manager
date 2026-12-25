@@ -179,6 +179,17 @@ export function overwritingDrafts(drafts: readonly BatchDraft[], previews: Previ
   );
 }
 
+/** The drafts that the button adds: one whose name is taken and that stays on 「不加入」 is left out. */
+export function draftsToAdd(drafts: readonly BatchDraft[], previews: Previews) {
+  const shared = sharedTargets(drafts, previews);
+  return drafts.filter((draft) => {
+    const nameTaken = shared.has(draft.sourcePath) || previews[draft.sourcePath]?.conflict;
+    return (
+      isSupported(draft) && !(nameTaken && conflictStrategyOf(draft, previews, shared) === "cancel")
+    );
+  });
+}
+
 /** What was dropped while the others were being added; it still waits. */
 export function pathsAfterImport(paths: readonly string[], added: readonly string[]) {
   const done = new Set(added.map(pathKey));

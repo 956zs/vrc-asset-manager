@@ -4,6 +4,7 @@ import {
   applyRulesToAll,
   conflictStrategyOf,
   draftsForPaths,
+  draftsToAdd,
   draftToInput,
   isSupported,
   mergeByName,
@@ -133,6 +134,7 @@ export function useBatchImport({ open, paths }: BatchImportInput) {
   const waiting = ready.filter((draft) => !draft.confirmed).length;
   const shared = useMemo(() => sharedTargets(drafts, previews), [drafts, previews]);
   const strategyOf = (draft: BatchDraft) => conflictStrategyOf(draft, previews, shared);
+  const chosen = draftsToAdd(drafts, previews);
 
   const confirm = () => {
     if (!current || !isSupported(current)) return;
@@ -239,6 +241,7 @@ export function useBatchImport({ open, paths }: BatchImportInput) {
     contentsPath,
     contentsFailure,
     readyCount: ready.length,
+    chosenCount: chosen.length,
     waiting,
     /** Still finding out where the files go or what the products are. */
     looking:
@@ -259,7 +262,7 @@ export function useBatchImport({ open, paths }: BatchImportInput) {
     addSuggestedModel,
     addSuggestedTag,
     submit: () =>
-      store.managedImportBatch(ready.map((draft) => draftToInput(draft, strategyOf(draft)))),
+      store.managedImportBatch(chosen.map((draft) => draftToInput(draft, strategyOf(draft)))),
   };
 }
 

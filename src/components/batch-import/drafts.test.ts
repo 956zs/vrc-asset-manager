@@ -6,6 +6,7 @@ import {
   conflictStrategyOf,
   draftName,
   draftsForPaths,
+  draftsToAdd,
   draftToInput,
   isMovedWithoutRecord,
   isSupported,
@@ -135,6 +136,26 @@ test("a choice for a conflict that is not on screen is not sent", () => {
   assert.equal(conflictStrategyOf(draft, { a: preview("a", false) }, new Set()), "cancel");
   assert.equal(conflictStrategyOf(draft, {}, new Set()), "cancel");
   assert.equal(conflictStrategyOf(draft, { a: preview("a", true) }, new Set()), "overwrite");
+});
+
+test("a file that stays on 不加入 is not added", () => {
+  const same = drafts("a/Fox.zip", "b/Fox.zip");
+  const previews = {
+    "a/Fox.zip": preview("a/Fox.zip", false, "L:/Fox.zip"),
+    "b/Fox.zip": preview("b/Fox.zip", false, "L:/Fox.zip"),
+    "c/Hat.zip": preview("c/Hat.zip", true),
+    "d/Coat.zip": preview("d/Coat.zip", false),
+  };
+  const added = (list: BatchDraft[]) => draftsToAdd(list, previews).map((draft) => draft.sourcePath);
+  assert.deepEqual(added(same), []);
+  assert.deepEqual(added(change(same, 1, { conflictStrategy: "rename" })), ["b/Fox.zip"]);
+  assert.deepEqual(added(change(same, 1, { conflictStrategy: "overwrite" })), []);
+  assert.deepEqual(added(same.slice(0, 1)), ["a/Fox.zip"]);
+
+  const others = drafts("c/Hat.zip", "d/Coat.zip", "e/unknown", "f/text");
+  assert.deepEqual(added(change(others, 3, { sourceInfo: unsupported("f/text") })), ["d/Coat.zip", "e/unknown"]);
+  assert.deepEqual(added(change(others.slice(0, 1), 0, { conflictStrategy: "overwrite" })), ["c/Hat.zip"]);
+  assert.deepEqual(added([]), []);
 });
 
 test("files dropped during an import wait for the next one", () => {
