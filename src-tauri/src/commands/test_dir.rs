@@ -1,6 +1,6 @@
 use std::{
     env, fs,
-    path::{Path, PathBuf},
+    path::{Path, PathBuf, MAIN_SEPARATOR},
     sync::atomic::{AtomicU32, Ordering},
 };
 
@@ -30,7 +30,7 @@ impl TestDir {
         path
     }
 
-    /// Every file below a folder, as `path=content`.
+    /// Every file below a folder, as `path=content`, with `/` on Windows too.
     pub(crate) fn files(&self, relative: &str) -> Vec<String> {
         let mut files = Vec::new();
         collect(&self.path(relative), &self.path(relative), &mut files);
@@ -55,7 +55,7 @@ fn collect(root: &Path, folder: &Path, files: &mut Vec<String>) {
             let content = fs::read(&path).expect("read test file");
             files.push(format!(
                 "{}={}",
-                name.to_string_lossy(),
+                name.to_string_lossy().replace(MAIN_SEPARATOR, "/"),
                 String::from_utf8_lossy(&content)
             ));
         }
